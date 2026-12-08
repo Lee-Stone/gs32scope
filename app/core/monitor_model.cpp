@@ -165,7 +165,10 @@ void MonitorModel::addDwarfRoot(const DwarfVar& v) {
     r->name = v.name;
     r->addr = v.addr; r->size = v.size;
     r->isStruct = v.isStruct;
-    r->typeText = v.isStruct ? "struct" : QString::fromLatin1(typeName(v.type));
+    r->typeText = v.typeText.isEmpty()
+                      ? (v.isStruct ? QStringLiteral("struct")
+                                    : QString::fromLatin1(typeName(v.type)))
+                      : v.typeText;
     r->color = nextColor();
     roots_.append(r);
     QVector<int> flat;

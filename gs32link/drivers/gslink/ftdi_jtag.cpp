@@ -85,6 +85,11 @@ bool D2xxApi::load(std::string& err) {
     /* 可选符号: 老版本 D2XX 没有也不影响打开 */
     SetLatencyTimer = reinterpret_cast<FT_STATUS (WINAPI*)(FT_HANDLE, unsigned char)>(
         GetProcAddress(mod, "FT_SetLatencyTimer"));
+    GetDeviceInfoDetail = reinterpret_cast<FT_STATUS (WINAPI*)(
+        unsigned long, unsigned long*, unsigned long*, unsigned long*, unsigned long*,
+        void*, void*, FT_HANDLE*)>(GetProcAddress(mod, "FT_GetDeviceInfoDetail"));
+    CreateDeviceInfoList = reinterpret_cast<FT_STATUS (WINAPI*)(unsigned long*)>(
+        GetProcAddress(mod, "FT_CreateDeviceInfoList"));
     return true;
 }
 
@@ -106,6 +111,51 @@ bool FtdiJtag::listPorts(std::vector<std::string>& out) {
     for (unsigned long i = 0; i < cnt && i < n; ++i)
         out.push_back(std::string(ptrs[i]));
     return true;
+}
+
+/* 多 FTDI 设备时选 FT2232H 通道 A: D2XX 给多接口设备序列号加 'A'/'B' 后缀,
+ * OpenOCD/GS32Prog 用的是去掉后缀的基准号 */
+bool FtdiJtag::pickSerial(std::string& out) {
+    logInfo("[open] pickSerial: detail=%d list=%d\n",
+            api_.GetDeviceInfoDetail ? 1 : 0, api_.ListDevices ? 1 : 0);
+    if (!api_.GetDeviceInfoDetail || !api_.ListDevices) return false;
+    unsigned long n = 0;
+    /* 旧版 D2XX: 不先 CreateDeviceInfoList, GetDeviceInfoDetail 会返回 rc=2 */
+    if (api_.CreateDeviceInfoList) {
+        unsigned long cr = 0;
+        int rc = api_.CreateDeviceInfoList(&cr);
+        logInfo("[open] pickSerial: CreateDeviceInfoList rc=%d n=%lu\n", rc, cr);
+        n = cr;
+    } else {
+        api_.ListDevices(&n, nullptr, 0x80000000u);
+    }
+    logInfo("[open] pickSerial: n=%lu\n", n);
+    if (n == 0 || n > 64)
+        return false;
+    std::string chanB;
+    for (unsigned long i = 0; i < n; ++i) {
+        unsigned long flags = 0, type = 0, id = 0, loc = 0;
+        char serial[64] = {0}, desc[128] = {0};
+        FT_HANDLE h = nullptr;
+        if (api_.GetDeviceInfoDetail(i, &flags, &type, &id, &loc,
+                                     serial, desc, &h) != 0)
+            continue;
+        std::string s(serial);
+        logInfo("[open] pickSerial[%lu] serial=%s desc=%s\n", i, serial, desc);
+        /* 单字符序列号(A/B)是其它单通道 FTDI 芯片, 跳过 */
+        /* D2XX 按序列号打开要带通道后缀(GJBMR1YZA); OpenOCD 是内部自己补的 */
+        if (s.size() > 1 && s.back() == 'A') {
+            out = s;
+            return true;
+        }
+        if (s.size() > 1 && s.back() == 'B' && chanB.empty())
+            chanB = s;
+    }
+    if (!chanB.empty()) {
+        out = chanB;
+        return true;
+    }
+    return false;
 }
 
 /* ---- 打开/关闭 ---- */
@@ -175,6 +225,17 @@ bool FtdiJtag::open(uint32_t speed_khz, const char* port, std::string& err) {
             ok = true;
         } else {
             logInfo("[open] FT_OpenEx(%s) failed, fallback to device 0\n", port);
+        }
+    }
+    if (!ok && port == nullptr) {
+        /* 无指定端口: 优先按序列号打开 FT2232H 通道 A。本机可能同时插着
+         * 其它 FTDI 设备(如序列号 A/B), FT_Open(0) 会开错设备导致 TDO 全 1 */
+        std::string sn;
+        if (pickSerial(sn) && api_.OpenEx && api_.OpenEx((void*)sn.c_str(), 1, &ft_) == 0) {
+            ok = true;
+            logInfo("[open] FT_OpenEx(serial=%s) OK\n", sn.c_str());
+        } else if (!sn.empty()) {
+            logInfo("[open] FT_OpenEx(serial=%s) failed, fallback device 0\n", sn.c_str());
         }
     }
     if (!ok && api_.Open(0, &ft_) != 0) {

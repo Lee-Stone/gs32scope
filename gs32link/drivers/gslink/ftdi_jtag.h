@@ -29,6 +29,12 @@ struct D2xxApi {
     FT_STATUS (WINAPI *Open)(int, FT_HANDLE*) = nullptr;
     FT_STATUS (WINAPI *OpenEx)(void*, unsigned long, FT_HANDLE*) = nullptr;
     FT_STATUS (WINAPI *ListDevices)(void*, void*, unsigned long) = nullptr;
+    /* 可选: 取设备详情(序列号), 用于多 FTDI 设备时选通道 A;
+     * 注意必须先 FT_CreateDeviceInfoList, 否则详情查询返回 rc=2 */
+    FT_STATUS (WINAPI *CreateDeviceInfoList)(unsigned long*) = nullptr;
+    FT_STATUS (WINAPI *GetDeviceInfoDetail)(unsigned long, unsigned long*, unsigned long*,
+                                           unsigned long*, unsigned long*, void*, void*,
+                                           FT_HANDLE*) = nullptr;
     FT_STATUS (WINAPI *Close)(FT_HANDLE) = nullptr;
     FT_STATUS (WINAPI *Write)(FT_HANDLE, void*, unsigned long, unsigned long*) = nullptr;
     FT_STATUS (WINAPI *Read)(FT_HANDLE, void*, unsigned long, unsigned long*) = nullptr;
@@ -68,6 +74,8 @@ public:
     /* 设备绑定在 WinUSB(Hbird) 等非 FTDIBUS 驱动上时, 用 libftdi+libusb 打开 */
     bool openLibusb(uint32_t speed_khz, const char* port, std::string& err);
     bool usingLibusb() const { return libusb_; }
+    /* 多设备时选 FT2232H 通道 A 的基准序列号(去掉 D2XX 的 'A' 后缀) */
+    bool pickSerial(std::string& out);
     /* 枚举 FTDI 设备描述(端口下拉用); false = D2XX 不可用 */
     bool listPorts(std::vector<std::string>& out);
     void close();

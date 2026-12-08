@@ -77,6 +77,14 @@
    <addaction name="actConn"/>
    <addaction name="actDisc"/>
    <addaction name="separator"/>
+   <widget class="QCheckBox" name="cJTAGBox">
+    <property name="toolTip">
+     <string>cJTAG 两线模式 (TCK+TMS), 经 gs-openocd.exe 连接</string>
+    </property>
+    <property name="text">
+     <string>cJTAG</string>
+    </property>
+   </widget>
    <widget class="QLabel" name="labelTck">
     <property name="text">
      <string> 波特率: </string>

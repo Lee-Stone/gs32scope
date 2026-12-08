@@ -16,3 +16,9 @@ out/
 .zcode/
 .idea/
 *.user
+
+# Target SDK (internal, do not publish)
+GS32Scope/
+
+# qmake out-of-source build output
+release/

@@ -9,6 +9,10 @@
  *
  * 注意: 同一 (DEV_Seq, Freq, Flash) 的多个型号是同 die 不同封装/温度等级,
  * 硬件上无法区分, 校验时视为等价。表里没有的型号不做精确校验。
+ *
+ * 非 "GS32F/GS32FMT/GS32FP" 型号(GS32F00137/00157 这一批生态板芯片)的 OTP 里
+ * DEV_Seq 不带 F/C 前缀: 00137 实测读出 0x0037, 而 OpenOCD 采集表记的是 0xC137。
+ * 驱动对这类型号再接受一次 `devSeq & 0xFF` 低位匹配, 高频段仍由 Freq/Flash 区分。
  */
 #include <cstdint>
 #include <cstring>
@@ -18,6 +22,7 @@ struct ChipPartInfo {
     uint16_t devSeq;
     uint16_t freqMHz;
     uint8_t flashIdx;
+    uint16_t devSeqLow;   /* 低位写法, 无低位写法时等于 devSeq */
 };
 
 inline constexpr ChipPartInfo kChipPartInfo[] = {
@@ -41,11 +46,12 @@ inline constexpr ChipPartInfo kChipPartInfo[] = {
     {"GS32F035", 0xF035, 180, 2},
     {"GS32F035H", 0xF035, 180, 2},
     {"GS32F035P", 0xF035, 240, 4},
-    {"GS32F00137", 0xC137, 180, 3},
-    {"GS32F00137H", 0xC137, 240, 4},
-    {"GS32F00157", 0xC157, 180, 4},
-    {"GS32F00157H", 0xC157, 240, 4},
-    {"GS32F00157-Q", 0xC157, 180, 4},
+    /* 0013x/0015x 生态板实测 DEV_Seq 为低位写法: 0xC137 -> 0x0037, 0xC157 -> 0x0057 */
+    {"GS32F00137", 0xC137, 180, 3, 0x0037},
+    {"GS32F00137H", 0xC137, 240, 4, 0x0037},
+    {"GS32F00157", 0xC157, 180, 4, 0x0057},
+    {"GS32F00157H", 0xC157, 240, 4, 0x0057},
+    {"GS32F00157-Q", 0xC157, 180, 4, 0x0057},
     {"GS32FP55A", 0xD550, 300, 4},
     {"GS32FMT4000", 0x4000, 160, 4},
     {"GS32FMT5000", 0x5000, 400, 4},

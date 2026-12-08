@@ -188,6 +188,7 @@ struct CType {
     QString name;
     uint64_t size = 0;
     bool isSigned = false;
+    QString typeStr;                   /* 完整类型拼写(如 uint16_t/volatile uint32_t), 供 UI 显示 */
     CType* elem = nullptr;             /* array/ptr 元素类型 */
     QVector<uint64_t> dims;            /* 数组各维大小(外层->内层) */
     struct Member {
@@ -435,15 +436,41 @@ CType* makeType(Die* die, Ctx& c, int depth) {
         if (auto* e = at(AT_encoding)) enc = uint8_t(e->u);
         t->isSigned = (enc == ATE_signed || enc == ATE_signed_char);
         if (enc == ATE_float) t->name = t->name.isEmpty() ? "float" : t->name;
+        t->typeStr = t->name;
         break;
     }
-    case TAG_typedef: case TAG_volatile_type: case TAG_const_type:
-    case TAG_restrict_type: case TAG_atomic_type: {
-        t->kind = CType::Typedef;
+    case TAG_typedef: {
+        /* typedef 连到基础类型但单独保留它的名字: 列表里显示 uint16_t 而不是
+         * short unsigned int, 也避免无符号短整型被按 encoding 误判成 32 位 */
         if (auto* ty = at(AT_type)) {
             if (ty->kind == Val::Ref) {
-                if (Die* target = c.byOffset.value(uint32_t(ty->u)))
-                    return resolveType(target, c, depth + 1);
+                if (Die* target = c.byOffset.value(uint32_t(ty->u))) {
+                    CType* base = resolveType(target, c, depth + 1);
+                    if (!base) return t;
+                    *t = *base;
+                    t->typeStr = t->name.isEmpty() ? base->typeStr : t->name;
+                    return t;
+                }
+            }
+        }
+        t->kind = CType::Unknown;
+        break;
+    }
+    case TAG_volatile_type: case TAG_const_type:
+    case TAG_restrict_type: case TAG_atomic_type: {
+        t->kind = CType::Typedef;
+        const char* qual = die->tag == TAG_volatile_type ? "volatile "
+                        : die->tag == TAG_const_type    ? "const "
+                        : die->tag == TAG_restrict_type ? "restrict " : "";
+        if (auto* ty = at(AT_type)) {
+            if (ty->kind == Val::Ref) {
+                if (Die* target = c.byOffset.value(uint32_t(ty->u))) {
+                    CType* inner = resolveType(target, c, depth + 1);
+                    if (!inner) return t;
+                    *t = *inner;
+                    t->typeStr = QString::fromLatin1(qual) + inner->typeStr;
+                    return t;
+                }
             }
         }
         t->kind = CType::Unknown;
@@ -456,11 +483,16 @@ CType* makeType(Die* die, Ctx& c, int depth) {
             if (ty->kind == Val::Ref)
                 if (Die* target = c.byOffset.value(uint32_t(ty->u)))
                     t->elem = resolveType(target, c, depth + 1);
+        t->typeStr = (t->elem && !t->elem->typeStr.isEmpty() ? t->elem->typeStr : QString("void"))
+                   + "*";
         break;
     }
     case TAG_structure_type: case TAG_union_type: case TAG_enumeration_type: {
         t->kind = die->tag == TAG_enumeration_type ? CType::Enum
                 : die->tag == TAG_union_type ? CType::Union : CType::Struct;
+        t->typeStr = die->tag == TAG_enumeration_type ? "enum "
+                   : die->tag == TAG_union_type ? "union " : "struct ";
+        if (!t->name.isEmpty()) t->typeStr += t->name;
         if (die->attrs.contains(AT_declaration)) return t;
         for (Die* ch : die->children) {
             if (ch->tag != TAG_member) continue;
@@ -539,6 +571,13 @@ CType* makeType(Die* die, Ctx& c, int depth) {
         uint64_t total = 1;
         for (auto d : t->dims) total *= d;
         if (es) t->size = es * (total ? total : 1);
+        t->typeStr = t->elem ? t->elem->typeStr : QString();
+        for (auto d : t->dims) t->typeStr += QStringLiteral("[%1]").arg(d);
+        /* 未知大小的数组(C 里的 a[] 或 DWARF4 的空 subrange)记为 [0] */
+        if (!t->dims.isEmpty() && t->size) {
+            const uint64_t known = t->dims.size() && t->elem ? t->elem->size : 0;
+            if (!known) t->typeStr += QStringLiteral("[0]");
+        }
         break;
     }
     default: t->kind = CType::Unknown; break;
@@ -575,14 +614,20 @@ VariableDef::Type mapType(const CType* t) {
         if (n.contains("long long")) return VariableDef::Int64;
         if (n.contains("unsigned char")) return VariableDef::Uint8;
         if (n.contains("signed char") || n == "char") return VariableDef::Int8;
-        if (n == "short" || n == "short int" || n == "signed short") return VariableDef::Int16;
-        if (n.contains("unsigned short")) return VariableDef::Uint16;
+        if (n == "short" || n == "short int" || n.contains("short"))
+            return t->isSigned ? VariableDef::Int16 : VariableDef::Uint16;
         if (n == "int" || n == "signed" || n == "long" || n.contains("long int"))
             return VariableDef::Int32;
         if (n.contains("unsigned")) return VariableDef::Uint32;
-        /* 按 encoding */
-        if (t->isSigned) return t->size == 4 ? VariableDef::Int32 : VariableDef::Uint32;
-        return VariableDef::Uint32;
+        /* 按 encoding + byte_size 兜底: GCC 导出无符号短整型时名字是
+         * "short unsigned int", 旧的 contains("unsigned short") 匹配不到 */
+        switch (t->size) {
+        case 1: return t->isSigned ? VariableDef::Int8  : VariableDef::Uint8;
+        case 2: return t->isSigned ? VariableDef::Int16 : VariableDef::Uint16;
+        case 8: return t->isSigned ? VariableDef::Int64 : VariableDef::Uint64;
+        default: break;
+        }
+        return t->isSigned ? VariableDef::Int32 : VariableDef::Uint32;
     }
     if (t->kind == CType::Enum) return VariableDef::Uint32;
     if (t->kind == CType::Ptr) return VariableDef::Uint32;
@@ -606,6 +651,14 @@ static uint64_t arrayStride(const CType* t, int depth) {
     return tail * es;   /* 当前维一个元素占用的字节(行优先) */
 }
 
+/* 标量类型文本: 优先 ELF 里的拼写, 没有时(kcg 导出的 base_type 无名字)按映射名 */
+static QString elemText(const CType* el) {
+    if (!el) return QStringLiteral("?");
+    if (el->kind == CType::Enum) return el->name.isEmpty() ? QStringLiteral("enum") : el->name;
+    if (!el->typeStr.isEmpty()) return el->typeStr;
+    return QString::fromLatin1(typeName(mapType(el)));
+}
+
 /* 元素类型显示名: 枚举用枚举类型名, 结构体/联合体/指针用类别, 基础类型用映射名 */
 static QString elemDisplayName(const CType* el) {
     if (!el) return "?";
@@ -615,8 +668,32 @@ static QString elemDisplayName(const CType* el) {
     case CType::Union:  return QStringLiteral("union");
     case CType::Ptr:    return QStringLiteral("ptr");
     case CType::Array:  return elemDisplayName(el->elem);
-    default:            return QString::fromLatin1(typeName(mapType(el)));
+    default:            return elemText(el);
     }
+}
+
+/* 穿透数组层层 elem, 取最内层标量类型(数组行的类型/读写编解码用) */
+static const CType* containedScalar(const CType* el) {
+    const CType* p = el;
+    for (int k = 0; p && k < 8; ++k) {
+        if (p->kind == CType::Array || !p->elem ||
+            (p->kind == CType::Typedef && p->size && p->elem && p->size == p->elem->size))
+            p = p->elem;
+        else
+            return p;
+    }
+    return p;
+}
+
+/* 第 depth 维的元素类型文本: 去掉拼写开头 depth+1 层维度, 如 uint16_t[2][4] -> uint16_t[4] */
+static QString elementTypeText(const CType* el, const CType* t, int depth) {
+    if (el && el->kind == CType::Array && !el->typeStr.isEmpty()) return el->typeStr;
+    QString tt = el && !el->typeStr.isEmpty() ? el->typeStr : elemDisplayName(el);
+    const int startDepth = (el && el->kind == CType::Array) ? 0 : depth + 1;
+    if (el && el->kind != CType::Array)
+        for (int k = startDepth; k < int(t->dims.size()); ++k)
+            tt += QStringLiteral("[%1]").arg(t->dims[k]);
+    return tt;
 }
 
 static QString arrayTypeText(const CType* t, int depth) {
@@ -637,22 +714,20 @@ static void fillArrayRange(const QString& baseName, uint32_t baseAddr,
         DwarfVar c;
         c.name = QStringLiteral("%1[%2]").arg(baseName).arg(i);
         c.addr = baseAddr + uint32_t((i - lo) * stride);
-        if (el && el->kind == CType::Array) {
-            /* 嵌套数组类型(int a[3][4] 由内层 array_type 表示) */
+        if (el && (el->kind == CType::Array || depth + 1 < int(t->dims.size()))) {
+            /* 数组元素(嵌套数组或多维的剩余维): 元素类型是数组, 下一层继续展开 */
             c.isArray = true; c.isStruct = true;
-            const CType* inn = el->elem;
-            c.type = inn ? mapType(inn) : VariableDef::Uint32;
-            c.size = uint32_t(el->size);
-            QString tt = elemDisplayName(inn);
-            for (auto d : el->dims) tt += QStringLiteral("[%1]").arg(d);
-            c.typeText = tt;
-            buildArrayEls(c.name, c.addr, el, c.members, 0);
-        } else if (depth + 1 < int(t->dims.size())) {
-            /* 非嵌套多维: 同一类型剩余维 */
-            c.isArray = true; c.isStruct = true;
-            c.type = el ? mapType(el) : VariableDef::Uint32;
+            c.type = mapType(containedScalar(el));
             c.size = uint32_t(stride);
-            c.typeText = arrayTypeText(t, depth);
+            c.typeText = elementTypeText(el, t, depth);
+            buildArrayEls(c.name, c.addr, t, c.members, depth + 1);
+        } else if (el && el->kind == CType::Typedef && el->elem &&
+                   (el->typeStr.endsWith("[]") || el->typeStr.endsWith("[0]"))) {
+            /* 不完整数组元素(int a[][4]): 按剩余维展开 */
+            c.isArray = true; c.isStruct = true;
+            c.type = mapType(containedScalar(el));
+            c.size = uint32_t(stride);
+            c.typeText = elementTypeText(el, t, depth);
             buildArrayEls(c.name, c.addr, t, c.members, depth + 1);
         } else if (el && (el->kind == CType::Struct || el->kind == CType::Union)) {
             /* 结构体元素: 展开其成员 */
@@ -661,7 +736,7 @@ static void fillArrayRange(const QString& baseName, uint32_t baseAddr,
             /* 基础类型元素(叶子) */
             c.size = uint32_t(es);
             c.type = el ? mapType(el) : VariableDef::Uint32;
-            if (el && el->kind == CType::Enum) c.typeText = el->name;   /* 枚举元素显示类型名 */
+            c.typeText = elemText(el);   /* uint16_t / volatile uint32_t ... */
         }
         out.append(c);
     }
@@ -682,9 +757,9 @@ void buildArrayEls(const QString& baseName, uint32_t addr, const CType* t,
             DwarfVar grp;
             grp.name = QStringLiteral("%1[%2..%3]").arg(baseName).arg(e).arg(s);
             grp.isArray = true; grp.isStruct = true;
-            grp.type = t->elem ? mapType(t->elem) : VariableDef::Uint32;
+            grp.type = mapType(containedScalar(t->elem));
             grp.size = uint32_t((e - s + 1) * stride);
-            grp.typeText = arrayTypeText(t, depth);
+            grp.typeText = elementTypeText(t->elem, t, depth);
             fillArrayRange(baseName, addr + uint32_t(s * stride),
                            t, depth, s, e, grp.members);
             out.append(grp);
@@ -706,7 +781,7 @@ void buildNode(const QString& name, uint32_t addr, uint64_t byteOff,
         out.type = mapType(t);
         out.size = uint32_t(t->size ? t->size : 4);
         out.isStruct = false;
-        out.typeText = t->name;   /* 枚举类型名(如 STATE), 供 UI 类型列显示 */
+        out.typeText = t->typeStr.isEmpty() ? t->name : t->typeStr;
         break;
     case CType::Base: case CType::Ptr:
         out.type = mapType(t);
@@ -746,9 +821,7 @@ void buildNode(const QString& name, uint32_t addr, uint64_t byteOff,
         out.size = uint32_t(t->size);
         out.isStruct = true;       /* 可展开元素 */
         out.isArray = true;
-        QString tt = elemDisplayName(t->elem);
-        for (auto d : t->dims) tt += QStringLiteral("[%1]").arg(d);
-        out.typeText = tt;
+        out.typeText = t->typeStr;   /* 如 uint16_t[8] */
         buildArrayEls(name, addr + uint32_t(byteOff), t, out.members, 0);
         break;
     }

@@ -9,7 +9,7 @@ LDFLAGS   = -shared -static-libgcc -static-libstdc++
 
 OUTDIR = ..\drivers
 
-all: $(OUTDIR)\gs32link_sim.dll $(OUTDIR)\gs32link_jlink.dll $(OUTDIR)\gs32link_gslink.dll $(OUTDIR)\gs32link_sci.dll $(OUTDIR)\gs32link_can.dll
+all: $(OUTDIR)\gs32link_sim.dll $(OUTDIR)\gs32link_jlink.dll $(OUTDIR)\gs32link_gslink.dll $(OUTDIR)\gs32link_sci.dll $(OUTDIR)\gs32link_can.dll $(OUTDIR)\gs32link_openocd.dll
 
 $(OUTDIR)\gs32link_sim.dll: drivers\sim\sim_driver.cpp include\gs32link.h common\gs32link_util.h
 	@if not exist $(OUTDIR) mkdir $(OUTDIR)
@@ -34,12 +34,17 @@ $(OUTDIR)\gs32link_can.dll: drivers\sci\sci_driver.cpp include\gs32link.h common
 	@if not exist $(OUTDIR) mkdir $(OUTDIR)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(LDFLAGS) -DGS32LINK_DRIVER_CAN -o $@ drivers\sci\sci_driver.cpp -lws2_32
 
+$(OUTDIR)\gs32link_openocd.dll: drivers\openocd\openocd_driver.cpp include\gs32link.h common\gs32link_util.h
+	@if not exist $(OUTDIR) mkdir $(OUTDIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(LDFLAGS) -o $@ drivers\openocd\openocd_driver.cpp -lws2_32
+
 clean:
 	@if exist $(OUTDIR)\gs32link_sim.dll del /q $(OUTDIR)\gs32link_sim.dll
 	@if exist $(OUTDIR)\gs32link_jlink.dll del /q $(OUTDIR)\gs32link_jlink.dll
 	@if exist $(OUTDIR)\gs32link_gslink.dll del /q $(OUTDIR)\gs32link_gslink.dll
 	@if exist $(OUTDIR)\gs32link_sci.dll del /q $(OUTDIR)\gs32link_sci.dll
 	@if exist $(OUTDIR)\gs32link_can.dll del /q $(OUTDIR)\gs32link_can.dll
+	@if exist $(OUTDIR)\gs32link_openocd.dll del /q $(OUTDIR)\gs32link_openocd.dll
 
 .PHONY: all clean
 

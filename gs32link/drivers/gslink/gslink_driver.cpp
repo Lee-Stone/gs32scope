@@ -52,6 +52,132 @@ uint32_t jsonUint(const char* json, const char* key) {
     return c ? (uint32_t)strtoul(c + 1, nullptr, 0) : 0;
 }
 
+
+/* GS32Prog(GS-DSP OpenOCD) 的型号表, 从 gs-openocd.exe 的 gs32_model.c 数据
+ * (组表 .data 0x140338560 + 条目数组 .rdata) 逐字节提取:
+ *   组0 dsp100_typea(v1.2) / 组1 dsp300_typea(v2.2) /
+ *   组2 dsp300_typeb       / 组3 dsp100_typeb(v3.0)
+ * 字段即 OpenOCD gs32_get_and_check_model_node 的逐条匹配条件:
+ *   seq==/core==/freq>=minFreq/spec==/temp==/target==/flash==/ram==
+ * OTP 部件号区 = 0x1FFF4070 起 128 字节(实测+反汇编核实):
+ *   +0x55: bit3..0=Temp, bit7..4=Target
+ *   +0x60: bit3..0=SPECGrade, bit7..4=RAM 高半字节; +0x61: RAM 低半字节
+ *   +0x62: Flash 档;  +0x63: SYS_Freq(小端16);  +0x66: CORE_Type;
+ *   +0x67: DEV_Seq(小端16, 00137H 板实测 0xC137)
+ * 所选型号与 OTP 实测型号不在同一个 dsp 组 == GS32Prog 在 flash bank 阶段的
+ * "expect:GS32F0039 dsp100_typeb, not support" / "flash algorithm is for dsp
+ * v1.2, but the target is dsp dsp100_typeb, not match" —— 连接直接失败. */
+struct GsModelEntry {
+    const char* name;
+    uint16_t seq;        /* DEV_Seq */
+    uint8_t  core;
+    uint16_t minFreq;    /* SYS_Freq 下限(MHz) */
+    uint8_t  spec, temp, target, flash;
+    uint16_t ram;        /* KiB */
+    uint8_t  grp;        /* 所属 dsp 组(0..3) */
+};
+static const GsModelEntry kGsModels[] = {
+    {"GS32F0039", 0x0039, 0, 240, 1, 1, 1, 5, 416, 0},
+    {"GS32F0039H", 0x0039, 0, 300, 2, 1, 1, 5, 416, 0},
+    {"GS32F0039H1", 0x0039, 0, 240, 2, 1, 1, 5, 416, 0},
+    {"GS32F0039P", 0x0039, 0, 240, 3, 1, 1, 6, 416, 0},
+    {"GS32F0049", 0x0049, 0, 200, 1, 1, 1, 4, 416, 0},
+    {"GS32F0049H", 0x0049, 0, 240, 2, 1, 1, 5, 416, 0},
+    {"GS32F0049H1", 0x0049, 0, 200, 2, 1, 1, 5, 416, 0},
+    {"GS32FMT5800", 0x5800, 0, 400, 1, 1, 1, 6, 416, 0},
+    {"GS32FMT5000A", 0x5000, 0, 320, 1, 1, 1, 4, 200, 0},
+    {"GS32F0025A", 0x0025, 0, 160, 1, 1, 1, 2, 200, 0},
+    {"GS32F0039-Q", 0x0039, 0, 240, 1, 2, 0, 5, 416, 0},
+    {"GS32F0039H-Q", 0x0039, 0, 240, 2, 2, 0, 6, 416, 0},
+    {"GS32F0038-Q", 0x0038, 0, 240, 1, 2, 0, 4, 416, 0},
+    {"GS32F075", 0xF075, 0, 240, 1, 1, 1, 6, 512, 1},
+    {"GS32F075D", 0xF075, 1, 160, 1, 1, 1, 6, 896, 1},
+    {"GS32F379S", 0xF379, 0, 300, 1, 1, 1, 8, 512, 1},
+    {"GS32F379SX", 0xF379, 0, 300, 1, 1, 1, 8, 512, 1},
+    {"GS32F377S", 0xF377, 0, 300, 1, 1, 1, 8, 512, 1},
+    {"GS32F377SX", 0xF377, 0, 300, 1, 1, 1, 8, 512, 1},
+    {"GS32F374S", 0xF374, 0, 300, 1, 1, 1, 6, 512, 1},
+    {"GS32F374SX", 0xF374, 0, 300, 1, 1, 1, 6, 512, 1},
+    {"GS32F379SH", 0xF379, 0, 400, 2, 1, 1, 8, 512, 1},
+    {"GS32F377SH", 0xF377, 0, 400, 2, 1, 1, 8, 512, 1},
+    {"GS32F374SH", 0xF374, 0, 400, 2, 1, 1, 6, 512, 1},
+    {"GS32F379SH1", 0xF379, 0, 300, 2, 1, 1, 8, 512, 1},
+    {"GS32F377SH1", 0xF377, 0, 300, 2, 1, 1, 8, 512, 1},
+    {"GS32F374SH1", 0xF374, 0, 300, 2, 1, 1, 6, 512, 1},
+    {"GS32F379D", 0xF379, 1, 300, 1, 1, 1, 8, 896, 1},
+    {"GS32F379DX", 0xF379, 1, 300, 1, 1, 1, 8, 896, 1},
+    {"GS32F379DY", 0xC379, 1, 300, 1, 1, 1, 8, 896, 1},
+    {"GS32F377D", 0xF377, 1, 300, 1, 1, 1, 8, 896, 1},
+    {"GS32F377DX", 0xF377, 1, 300, 1, 1, 1, 8, 896, 1},
+    {"GS32F374D", 0xF374, 1, 300, 1, 1, 1, 6, 896, 1},
+    {"GS32F374DX", 0xF374, 1, 300, 1, 1, 1, 6, 896, 1},
+    {"GS32F379DH", 0xF379, 1, 400, 2, 1, 1, 8, 896, 1},
+    {"GS32F377DH", 0xF377, 1, 400, 2, 1, 1, 8, 896, 1},
+    {"GS32F374DH", 0xF374, 1, 400, 2, 1, 1, 6, 896, 1},
+    {"GS32F379DH1", 0xF379, 1, 300, 2, 1, 1, 8, 896, 1},
+    {"GS32F377DH1", 0xF377, 1, 300, 2, 1, 1, 8, 896, 1},
+    {"GS32F374DH1", 0xF374, 1, 300, 2, 1, 1, 6, 896, 1},
+    {"GS32FP65SK", 0xD650, 0, 300, 1, 1, 1, 8, 512, 1},
+    {"GS32FP65SKX", 0xD650, 0, 300, 1, 1, 1, 8, 512, 1},
+    {"GS32FP65SKH", 0xD650, 0, 400, 2, 1, 1, 8, 512, 1},
+    {"GS32FP65SKH1", 0xD650, 0, 300, 2, 1, 1, 8, 512, 1},
+    {"GS32FP65DK", 0xD650, 1, 300, 1, 1, 1, 8, 896, 1},
+    {"GS32FP65DKX", 0xD650, 1, 300, 1, 1, 1, 8, 896, 1},
+    {"GS32FP65DKH", 0xD650, 1, 400, 2, 1, 1, 8, 896, 1},
+    {"GS32FP65DKH1", 0xD650, 1, 300, 2, 1, 1, 8, 896, 1},
+    {"GS32F388DA", 0xF388, 1, 300, 1, 1, 1, 8, 896, 1},
+    {"GS32F388SX", 0xF388, 0, 300, 1, 1, 1, 8, 512, 1},
+    {"GS32F379SA", 0xF379, 0, 300, 1, 1, 1, 8, 576, 2},
+    {"GS32F377SA", 0xF377, 0, 300, 1, 1, 1, 8, 576, 2},
+    {"GS32F374SA", 0xF374, 0, 300, 1, 1, 1, 6, 576, 2},
+    {"GS32F379SHA", 0xF379, 0, 400, 1, 1, 1, 8, 576, 2},
+    {"GS32F377SHA", 0xF377, 0, 400, 1, 1, 1, 8, 576, 2},
+    {"GS32F374SHA", 0xF374, 0, 400, 1, 1, 1, 6, 576, 2},
+    {"GS32F379DA", 0xF379, 0, 300, 1, 1, 1, 8, 576, 2},
+    {"GS32F377DA", 0xF377, 0, 300, 1, 1, 1, 8, 576, 2},
+    {"GS32F374DA", 0xF374, 0, 300, 1, 1, 1, 6, 576, 2},
+    {"GS32F379DHA", 0xF379, 1, 400, 1, 1, 1, 8, 1024, 2},
+    {"GS32F377DHA", 0xF377, 1, 400, 1, 1, 1, 8, 1024, 2},
+    {"GS32F374DHA", 0xF374, 1, 400, 1, 1, 1, 6, 1024, 2},
+    {"GS32F388S", 0xF379, 1, 300, 1, 1, 1, 8, 1024, 2},
+    {"GS32F388SH", 0xF377, 1, 300, 1, 1, 1, 8, 1024, 2},
+    {"GS32F388D", 0xF374, 1, 300, 1, 1, 1, 6, 1024, 2},
+    {"GS32F388DH", 0xF379, 1, 400, 1, 1, 1, 8, 1024, 2},
+    {"GS32FP65SKE", 0xF377, 1, 400, 1, 1, 1, 8, 1024, 2},
+    {"GS32FP65SKEH", 0xF374, 1, 400, 1, 1, 1, 6, 1024, 2},
+    {"GS32FP65DKE", 0xF388, 0, 300, 1, 1, 1, 8, 576, 2},
+    {"GS32FP65DKEH", 0xF388, 0, 400, 1, 1, 1, 8, 576, 2},
+    {"GS32MT8800", 0xF388, 0, 400, 1, 1, 1, 8, 576, 2},
+    {"GS32MT8600", 0xF388, 0, 400, 1, 1, 1, 8, 576, 2},
+    {"GS32MT8500", 0xF388, 0, 400, 1, 1, 1, 8, 576, 2},
+    {"GS32MT8300", 0xF388, 0, 300, 1, 1, 1, 8, 576, 2},
+    {"GS32MT7800", 0xF388, 0, 400, 1, 1, 1, 8, 576, 2},
+    {"GS32MT7600", 0xF388, 0, 400, 1, 1, 1, 8, 576, 2},
+    {"GS32MT7500", 0xF388, 0, 400, 1, 1, 1, 8, 576, 2},
+    {"GS32MT7300", 0xF388, 0, 400, 1, 1, 1, 8, 576, 2},
+    {"GS32F0025", 0x0025, 0, 160, 1, 1, 1, 2, 200, 3},
+    {"GS32F0025H", 0x0025, 0, 240, 2, 1, 1, 4, 200, 3},
+    {"GS32F00157", 0xC157, 0, 180, 1, 1, 1, 4, 200, 3},
+    {"GS32F00157H", 0xC157, 0, 240, 2, 1, 1, 4, 200, 3},
+    {"GS32F00137", 0xC137, 0, 180, 1, 1, 1, 3, 200, 3},
+    {"GS32F00137H", 0xC137, 0, 240, 2, 1, 1, 4, 200, 3},
+    {"GS32F035", 0xF035, 0, 180, 1, 1, 1, 2, 120, 3},
+    {"GS32F035H", 0xF035, 0, 180, 2, 1, 1, 2, 120, 3},
+    {"GS32F035P", 0xF035, 0, 240, 3, 1, 1, 4, 200, 3},
+    {"GS32F0039A", 0x0039, 0, 240, 1, 1, 1, 4, 200, 3},
+    {"GS32F0049A", 0x0049, 0, 240, 1, 1, 1, 4, 200, 3},
+    {"GS32FP55A", 0xD550, 0, 300, 1, 1, 1, 4, 200, 3},
+    {"GS32FMT5000", 0x5000, 0, 400, 1, 1, 1, 4, 200, 3},
+    {"GS32FMT4000", 0x4000, 0, 160, 1, 1, 1, 4, 200, 3},
+    {"GS32F00157-Q", 0xC157, 0, 180, 1, 2, 0, 4, 200, 3},
+    {"GS32FPW3600", 0x3600, 0, 240, 1, 1, 1, 4, 200, 3},
+    {"GS32FPW3300", 0x3300, 0, 120, 1, 1, 1, 4, 200, 3},
+};
+static const char* kGsGroupNames[4] = {
+    "dsp100_typea(v1.2)", "dsp300_typea(v2.2)",
+    "dsp300_typeb", "dsp100_typeb(v3.0)",
+};
+
 } // namespace
 
 extern "C" {
@@ -165,39 +291,131 @@ GS32LINK_EXPORT int gs32_open(const gs32_config_t* cfg, gs32_handle_t* out) {
         delete s;
         return initRc;
     }
-    /* 精确型号校验: 芯片 OTP 信息块 0x1FFF40D0..
-     *   [2] = Flash 档位, [3] = SYS_Freq(MHz), [6..7] = DEV_Seq(大端)
-     * 期望值由上位机按型号表放在 extra JSON (pseq/pfreq/pflash);
-     * pseq==0 表示该型号未采集样本, 跳过精确校验(仍做 IDCODE 校验). */
-    const uint32_t expSeq = jsonUint(cfg->extra, "pseq");
-    if (expSeq) {
-        const uint32_t expFreq = jsonUint(cfg->extra, "pfreq");
-        const uint32_t expFlash = jsonUint(cfg->extra, "pflash");
-        uint8_t info[8] = {0};
-        const int rc = s->dbg.readMem(0x1FFF40D0u, info, sizeof(info));
-        if (rc == GS32_OK) {
-            const uint32_t actSeq = (uint32_t(info[6]) << 8) | uint32_t(info[7]);
-            const uint32_t actFreq = uint32_t(info[3]) | (uint32_t(info[4]) << 8);
-            const uint32_t actFlash = info[2];
-            if (actSeq != expSeq || actFreq != expFreq || actFlash != expFlash) {
-                char buf[256];
-                std::snprintf(buf, sizeof(buf),
-                              "目标不匹配: 选择 %s (DEV_Seq=0x%04X Flash=%u Freq=%uMHz), "
-                              "实际 DEV_Seq=0x%04X Flash=%u Freq=%uMHz",
-                              model.c_str(), unsigned(expSeq), unsigned(expFlash),
-                              unsigned(expFreq), unsigned(actSeq), unsigned(actFlash),
-                              unsigned(actFreq));
-                g_global_error = buf;
-                s->err.set(GS32_ERR_CONNECT, buf);
-                gs32::logInfo("[open] %s\n", buf);
+    /* ---- 型号族校验: 复刻 GS32Prog(OpenOCD gs32.c) 的硬件 DSP 族探测 ----
+     * eflash_gs32_init 判定 "the target is dsp dsp100_typeb" 的流程(反汇编 0x1400cdde0):
+     *   1) JTAG IDCODE 选组: 组表(.data 0x140338560) 每组带 match_idcode:
+     *        0x1030AA6D -> dsp100(typea/typeb), 0x10900A6D -> dsp300_typea(v2.2),
+     *        0x60900A6D -> dsp300_typeb
+     *   2) dsp100 两组(typea 在前/typeb 在后)再读 probe_addr(0x1FFF4070) 的 4 字节:
+     *        == 0x84215A5A -> dsp100_typeb(v3.0); 否则 -> dsp100_typea(v1.2)
+     *      (trace 中恰好两次 0x1FFF4070 读取即 typea/typeb 各探一次)
+     *   3) 所选型号的组 != 探测到的组 -> "flash algorithm is for dsp vX.X, but the
+     *      target is dsp YYY, not match" -> flash init 失败 -> 连接失败.
+     * 这与 DEV_Seq 无关, OTP 未烧写(0xFFFF)的板子也能判族. */
+    {
+        const std::string sel = jsonStr(cfg->extra, "part_number");
+        const uint32_t idc = s->dbg.detectedIdcode();
+        int detGrp = -1;   /* 探测到的 dsp 组: 0=dsp100_typea 1=dsp300_typea 2=dsp300_typeb 3=dsp100_typeb */
+        if (idc == 0x10900A6Du) {
+            detGrp = 1;
+        } else if (idc == 0x60900A6Du) {
+            detGrp = 2;
+        } else if (idc == 0x1030AA6Du) {
+            uint8_t auth[4] = {0};
+            if (s->dbg.readMem(0x1FFF4070u, auth, sizeof(auth)) == GS32_OK) {
+                const uint32_t v = uint32_t(auth[0]) | (uint32_t(auth[1]) << 8) |
+                                   (uint32_t(auth[2]) << 16) | (uint32_t(auth[3]) << 24);
+                detGrp = (v == 0x84215A5Au) ? 3 : 0;
+            } else {
+gs32::logInfo("[open] auth word(0x1FFF4070) read failed, 型号族校验跳过, idc=0x%08X\n", unsigned(idc));
+            }
+        }
+        int selGrp = -1;
+        for (const GsModelEntry& m : kGsModels)
+            if (sel == m.name) { selGrp = m.grp; break; }
+        if (detGrp >= 0) {
+            gs32::logInfo("[open] 目标 DSP 族探测: IDCODE=0x%08X -> %s\n",
+                          unsigned(idc), kGsGroupNames[detGrp]);
+            if (selGrp >= 0 && selGrp != detGrp) {
+                g_global_error = std::string("目标不匹配: flash 算法为 ") + kGsGroupNames[selGrp] +
+                    ", 但目标是 dsp " + kGsGroupNames[detGrp] +
+                    ", not match —— 请改选 " + kGsGroupNames[detGrp] + " 族的型号";
+                gs32::logInfo("[open] %s\n", g_global_error.c_str());
                 s->jtag.close();
                 delete s;
                 return GS32_ERR_CONNECT;
             }
-            gs32::logInfo("[open] partnumber ok: DEV_Seq=0x%04X Flash=%u Freq=%uMHz\n",
-                          unsigned(actSeq), unsigned(actFlash), unsigned(actFreq));
+            if (selGrp >= 0)
+                gs32::logInfo("[open] 型号族匹配: 选择 %s (%s 族)\n",
+                              sel.c_str(), kGsGroupNames[selGrp]);
+        }
+    }
+    /* ---- partnumber 校验: 复刻 GS32Prog gs32_get_and_check_model_node 的逐字段比对 ----
+     * 按所选型号 S 与 OTP 部件号区(0x1FFF4070 起 128 字节, 反汇编 0x1400cd5a0 字段偏移):
+     *   +0x55: Temp(低4位)/Target(高4位); +0x60: SPECGrade(低4位)/RAM高半字节;
+     *   +0x61: RAM 低半字节;  +0x62: Flash;  +0x63: SYS_Freq(小端16);
+     *   +0x66: CORE_Type;  +0x67: DEV_Seq(小端16)
+     * 比对结果(与真实日志核对过):
+     *   未烧写(seq/core/freq 全 FF 且 spec 核全1 且 +0x55/+0x62 全 FF 且 ram==0xFFF) -> 跳过, 放行
+     *   seq 不同       -> "partnumber mismatch, try to select X" -> 连接失败
+     *   seq 同, 其余字段有差: 板 Flash >= S Flash -> "match, but is not the same" WARN 放行
+     *                        板 Flash <  S Flash -> "partnumber mismatch" -> 连接失败
+     *   仅 RAM 不同 -> 静默放行 */
+    {
+        const std::string sel = jsonStr(cfg->extra, "part_number");
+        uint8_t info[32] = {0};   /* 0x1FFF40C0..0xDF = 部件号块 +0x50..+0x6F */
+        const int rc = s->dbg.readMem(0x1FFF40C0u, info, sizeof(info));
+        if (rc != GS32_OK) {
+            gs32::logInfo("[open] partnumber read failed rc=%d, partnumber check skipped\n", rc);
         } else {
-            gs32::logInfo("[open] partnumber read failed rc=%d, skip exact check\n", rc);
+            const uint32_t seq   = info[0x17] | (uint32_t(info[0x18]) << 8);
+            const uint32_t freq  = info[0x13] | (uint32_t(info[0x14]) << 8);
+            const uint32_t ram   = (uint32_t(info[0x11]) << 4) | (info[0x10] >> 4);
+            const uint32_t spec  = info[0x10] & 0xF;
+            const uint32_t flash = info[0x12];
+            const uint32_t core  = info[0x16];
+            const uint32_t temp  = info[0x5] & 0xF;
+            const uint32_t tgt   = info[0x5] >> 4;
+            const bool unprogrammed = seq == 0xFFFFu && core == 0xFFu && freq == 0xFFFFu &&
+                                      spec == 0xFu && info[0x5] == 0xFFu &&
+                                      flash == 0xFFu && ram == 0xFFFu;
+            const GsModelEntry* S = nullptr;
+            for (const GsModelEntry& m : kGsModels)
+                if (sel == m.name) { S = &m; break; }
+            if (unprogrammed) {
+                gs32::logInfo("[open] target partnumber: unknown, partnumber infomation is "
+                              "not programmed, use selected model %s\n",
+                              sel.empty() ? "(unknown)" : sel.c_str());
+            } else if (!S) {
+                gs32::logInfo("[open] partnumber info: DEV_Seq=0x%04X Flash=%u Freq=%uMHz "
+                              "RAM=%uKiB; 所选 %s 不在型号表中, partnumber check skipped\n",
+                              unsigned(seq), unsigned(flash), unsigned(freq), unsigned(ram),
+                              sel.empty() ? "(unknown)" : sel.c_str());
+            } else {
+                /* 目标最佳匹配(报错时提示改选): 全字段相等的表项 */
+                const GsModelEntry* T = nullptr;
+                for (const GsModelEntry& m : kGsModels) {
+                    if (m.seq == seq && m.core == core && m.spec == spec && m.temp == temp &&
+                        m.target == tgt && m.flash == flash && m.ram == ram && freq >= m.minFreq) {
+                        T = &m; break;
+                    }
+                }
+                int status = 0;
+                if (S->seq != seq) {
+                    status = 4;
+                } else if (S->core != core || S->minFreq != freq || S->spec != spec ||
+                           S->temp != temp || S->target != tgt || S->flash != flash) {
+                    status = (flash >= S->flash) ? 2 : 4;
+                }
+                if (status == 4) {
+                    g_global_error = std::string("partnumber mismatch: 目标 ") +
+                        (T ? T->name : "(未知型号)") + " 与所选 " + S->name +
+                        " 不匹配, try to select \"" + (T ? T->name : S->name) + "\"";
+                    gs32::logInfo("[open] %s\n", g_global_error.c_str());
+                    s->jtag.close();
+                    delete s;
+                    return GS32_ERR_CONNECT;
+                }
+                if (status == 2) {
+                    gs32::logInfo("[open] Warn: partnumber match, but is not the same, "
+                                  "try to select \"%s\" or setup gs32_model %s\n",
+                                  T ? T->name : S->name, T ? T->name : S->name);
+                } else {
+                    gs32::logInfo("[open] partnumber check OK: %s (DEV_Seq=0x%04X Flash=%u "
+                                  "Freq=%uMHz)\n",
+                                  S->name, unsigned(seq), unsigned(flash), unsigned(freq));
+                }
+            }
         }
     }
     s->err.clear();

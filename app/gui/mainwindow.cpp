@@ -3,6 +3,7 @@
 #include "core/variable_writer.h"
 #include "core/value_codec.h"
 #include "gui/dashboard_widget.h"
+#include "gui/param_table.h"
 #include "gui/write_dialog.h"
 #include "variable_dialog.h"
 #include "gui/log_view.h"
@@ -13,6 +14,7 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QCheckBox>
 #include <QDateTime>
 #include <QDockWidget>
 #include <QFileDialog>
@@ -38,6 +40,8 @@
 #include <QStyleFactory>
 #include <QStyleHints>
 #include <QToolBar>
+#include <QToolButton>
+#include <QHBoxLayout>
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
@@ -169,11 +173,29 @@ MainWindow::MainWindow() {
         const int di = ui->deviceBox->findText(
             s.value(chipNow ? "toolbar/target" : "toolbar/device").toString());
         if (di >= 0) ui->deviceBox->setCurrentIndex(di);
-        int rate = s.value("toolbar/rate", -1).toInt();
+        /* 工作区: 普通监测 / 电机控制, 各自一套布局、变量集与采样率 */
+        workspace_ = s.value("workspace/active", QStringLiteral("generic")).toString();
+        if (workspace_ != QLatin1String("motor")) workspace_ = QStringLiteral("generic");
+        bool wsHadState = false;
+        int rate = -1;
+        {
+            QSettings ws;
+            ws.beginGroup(workspaceGroup());
+            rate = ws.value("rate", -1).toInt();
+            wsHadState = ws.contains("dockState") || ws.contains("session/leaves/size");
+            ws.endGroup();
+        }
         if (rate <= 0) {
-            /* 旧版本存的是采样间隔 ms */
-            const int ms = s.value("toolbar/interval", 20).toInt();
-            rate = std::clamp(ms > 0 ? 1000 / ms : 50, 1, 10000);
+            if (workspace_ == QLatin1String("motor")) {
+                rate = 500;   /* 电机工作区默认 500 Hz */
+            } else {
+                rate = s.value("toolbar/rate", -1).toInt();
+                if (rate <= 0) {
+                    /* 旧版本存的是采样间隔 ms */
+                    const int ms = s.value("toolbar/interval", 20).toInt();
+                    rate = std::clamp(ms > 0 ? 1000 / ms : 50, 1, 10000);
+                }
+            }
         }
         const int envRate = qEnvironmentVariableIntValue("GS32SCOPE_RATE");
         if (envRate > 0) rate = envRate;   /* 自动化/测试入口 */
@@ -181,12 +203,36 @@ MainWindow::MainWindow() {
         const int ti = ui->tckBox->findText(s.value("toolbar/tck").toString());
         if (ti >= 0) ui->tckBox->setCurrentIndex(ti);
         if (initialized) {
-            varDialog_->restoreState(s);
-            restoreSessionLeaves(s);
-
-            dashboard_->restoreState(s);
-            const QByteArray dockState = s.value("window/dockState").toByteArray();
+            QByteArray dockState;
+            if (wsHadState) {
+                QSettings ws;
+                ws.beginGroup(workspaceGroup());
+                varDialog_->restoreState(ws);
+                restoreSessionLeaves(ws);
+                dashboard_->restoreState(ws);
+                if (paramTable_) paramTable_->restoreState(ws);
+                dockState = ws.value("dockState").toByteArray();
+                ws.endGroup();
+            } else {
+                /* 旧配置(没有 workspace 分组): 归入当前工作区 */
+                varDialog_->restoreState(s);
+                restoreSessionLeaves(s);
+                dashboard_->restoreState(s);
+                if (paramTable_) paramTable_->restoreState(s);
+                dockState = s.value("window/dockState").toByteArray();
+            }
             if (!dockState.isEmpty()) restoredDockState = restoreState(dockState);
+            /* 参数表只属于电机工作区 */
+            if (paramDock_) {
+                if (workspace_ == QLatin1String("motor")) {
+                    tabifyDockWidget(logDock_, paramDock_);
+                    paramDock_->show();
+                    paramDock_->raise();
+                } else {
+                    paramDock_->hide();
+                }
+            }
+            syncWorkspaceActions();
         } else {
             /* 首次启动: 仪表盘/波形/监控变量全部为空, 只记忆用户后续添加的内容 */
             dashboard_->clearAll();
@@ -284,6 +330,10 @@ QString makeStyleSheet(bool dark) {
     q += "QToolButton{background:" + btn + ";color:" + text + ";border:1px solid " + border2 +
          ";border-radius:4px;padding:4px 10px;}";
     q += "QToolButton:hover{background:" + sel + ";border-color:#5b8def;}";
+    q += "QToolButton#wsSeg{background:transparent;border:1px solid transparent;}"
+         "QToolButton#wsSeg:hover{background:" + sel + ";border-color:#5b8def;}"
+         "QToolButton#wsSeg:checked{background:" + sel + ";color:" + selText +
+         ";border-color:#5b8def;font-weight:600;}";
     q += "QToolButton:pressed{background:" + sel + ";}";
     q += "QToolButton:disabled{background:" + bg + ";color:" + disabled + ";border-color:" + border + ";}";
     q += "QToolButton::menu-indicator{image:url(" + arrowDown +
@@ -431,12 +481,18 @@ void MainWindow::closeEvent(QCloseEvent* e) {
         s.setValue("toolbar/target", ui->deviceBox->currentText());
     s.setValue("toolbar/rate", intervalSpin_->value());
     s.setValue("toolbar/tck", ui->tckBox->currentText());
+    s.setValue("toolbar/cjtag", ui->cJTAGBox->isChecked());
     s.setValue("appearance/theme", themeMode_);
     s.setValue("session/initialized", true);
-    s.setValue("window/dockState", saveState());
+    s.setValue("workspace/active", workspace_);
+    s.beginGroup(workspaceGroup());
+    s.setValue("rate", intervalSpin_->value());
+    s.setValue("dockState", saveState());
     varDialog_->saveState(s);
     saveSessionLeaves(s);
     dashboard_->saveState(s);
+    if (paramTable_) paramTable_->saveState(s);
+    s.endGroup();
     QMainWindow::closeEvent(e);
 }
 
@@ -524,6 +580,23 @@ void MainWindow::buildUi() {
     connect(dashboard_, &DashboardWidget::writeRequested,
             this, &MainWindow::onDashboardWrite);
 
+    /* 参数表: 电机调参用, 与 Dashboard 并列的独立面板 */
+    paramTable_ = new ParamTableWidget(this);
+    paramTable_->setMonitorModel(model_);
+    connect(paramTable_, &ParamTableWidget::writeRequested,
+            this, &MainWindow::onDashboardWrite);
+    connect(paramTable_, &ParamTableWidget::writeAllRequested,
+            this, &MainWindow::onParamWriteAll);
+
+    paramDock_ = new QDockWidget("参数表", this);
+    paramDock_->setObjectName("paramDock");
+    paramDock_->setWidget(paramTable_);
+    paramDock_->setFeatures(QDockWidget::DockWidgetMovable |
+                            QDockWidget::DockWidgetFloatable |
+                            QDockWidget::DockWidgetClosable);
+    paramDock_->setAllowedAreas(Qt::AllDockWidgetAreas);
+    paramDock_->setMinimumHeight(140);
+
     plotDock_ = new QDockWidget("波形", this);
     plotDock_->setObjectName("plotDock");
     plotDock_->setMinimumWidth(300);
@@ -579,6 +652,9 @@ void MainWindow::buildUi() {
     splitDockWidget(plotDock_, dashDock_, Qt::Horizontal);
     addDockWidget(Qt::BottomDockWidgetArea, monDock_);
     addDockWidget(Qt::BottomDockWidgetArea, logDock_);
+    addDockWidget(Qt::BottomDockWidgetArea, paramDock_);
+    /* 参数表与日志共用底部右侧页签: 三块底部面板并排会把新 dock 挤到窗口外 */
+    tabifyDockWidget(logDock_, paramDock_);
     splitDockWidget(monDock_, logDock_, Qt::Horizontal);
 
     connect(actConn_, &QAction::triggered, this, &MainWindow::onConnectClicked);
@@ -604,6 +680,12 @@ void MainWindow::buildUi() {
     auto* addCompMenu = dataMenu->addMenu("添加组件");
     dashboard_->populateAddMenu(addCompMenu);
     dataMenu->addSeparator();
+    dataMenu->addAction("添加参数…", this, [this] {
+        if (!paramDock_) return;
+        paramDock_->show();
+        paramDock_->raise();
+        paramTable_->addParamInteractive();
+    });
     dataMenu->addAction("清空变量", this, [this] {
         plot_->clearData();
         history_.clear();
@@ -636,15 +718,67 @@ void MainWindow::buildUi() {
     addDockToggle(dashDock_);
     addDockToggle(monDock_);
     addDockToggle(logDock_);
+    addDockToggle(paramDock_);
     viewMenu->addSeparator();
     viewMenu->addAction("重置面板布局", this, &MainWindow::defaultDockLayout);
+
+    /* ---- 工作区切换: 菜单栏右上角分段按钮 + 视图菜单 + Ctrl+1/2 ---- */
+    wsGenericAct_ = new QAction("普通监测", this);
+    wsMotorAct_ = new QAction("电机控制", this);
+    {
+        auto* g = new QActionGroup(this);
+        g->setExclusive(true);
+        for (QAction* a : {wsGenericAct_, wsMotorAct_}) {
+            a->setCheckable(true);
+            g->addAction(a);
+        }
+    }
+    wsGenericAct_->setShortcut(QKeySequence("Ctrl+1"));
+    wsMotorAct_->setShortcut(QKeySequence("Ctrl+2"));
+    auto* wsMenu = viewMenu->addMenu("工作区");
+    wsMenu->addAction(wsGenericAct_);
+    wsMenu->addAction(wsMotorAct_);
+    connect(wsGenericAct_, &QAction::triggered, this,
+            [this] { switchWorkspace(QStringLiteral("generic")); });
+    connect(wsMotorAct_, &QAction::triggered, this,
+            [this] { switchWorkspace(QStringLiteral("motor")); });
+
+    auto* wsWidget = new QWidget(this);
+    auto* wsLay = new QHBoxLayout(wsWidget);
+    wsLay->setContentsMargins(0, 0, 4, 0);
+    wsLay->setSpacing(2);
+    auto makeSeg = [&](const QString& text, QAction* act) {
+        auto* b = new QToolButton(wsWidget);
+        b->setObjectName("wsSeg");
+        b->setText(text);
+        b->setCheckable(true);
+        b->setAutoRaise(true);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        /* 点到已选中项时 QAction 不会 toggle(独占组不允许取消), 按钮自己却已经弹起,
+         * 所以点击后统一按 action 状态回填 */
+        connect(b, &QToolButton::clicked, this, [b, act] {
+            act->trigger();
+            b->setChecked(act->isChecked());
+        });
+        connect(act, &QAction::toggled, b, &QToolButton::setChecked);
+        return b;
+    };
+    wsGenericBtn_ = makeSeg("普通监测", wsGenericAct_);
+    wsMotorBtn_ = makeSeg("电机控制", wsMotorAct_);
+    wsLay->addWidget(wsGenericBtn_);
+    wsLay->addWidget(wsMotorBtn_);
+    /* 放在菜单栏右上角 */
+    wsLay->setContentsMargins(0, 0, 10, 0);
+    menuBar()->setCornerWidget(wsWidget, Qt::TopRightCorner);
 
     /* 顶部参数区统一高度; 宽度按内容分配, 避免大框小字/小框挤字 */
     const int kCtlH = 30;
     for (QWidget* w : {static_cast<QWidget*>(backendBox_),
                        static_cast<QWidget*>(ui->deviceBox),
                        static_cast<QWidget*>(intervalSpin_),
-                       static_cast<QWidget*>(ui->tckBox)}) {
+                       static_cast<QWidget*>(ui->tckBox),
+                       static_cast<QWidget*>(ui->cJTAGBox)}) {
         w->setFixedHeight(kCtlH);
     }
     /* 允许直接输入非列表波特率/TCK */
@@ -662,7 +796,8 @@ void MainWindow::buildUi() {
         QFontMetrics(ui->deviceBox->font()).horizontalAdvance(
             QStringLiteral("GS32F379DA")) + 36);
     intervalSpin_->setMinimumWidth(110);
-    ui->tckBox->setMinimumWidth(110);
+    ui->cJTAGBox->setMinimumWidth(64);
+    ui->tckBox->setMinimumWidth(84);   /* 让出宽度给左侧 cJTAG 复选框 */
     /* 顶部控件填满整条工具栏, 文本完整可见 */
     for (QWidget* w : {static_cast<QWidget*>(backendBox_),
                        static_cast<QWidget*>(ui->deviceBox),
@@ -679,6 +814,7 @@ void MainWindow::buildUi() {
     ui->labelBackend->setText("通讯接口:");
     ui->labelTarget->setText("目标:");
     ui->labelTck->setText("TCK(MHz):");
+    ui->cJTAGBox->setChecked(QSettings().value("toolbar/cjtag", false).toBool());
     ui->mainToolBar->setMovable(false);
 
     auto* themeMenu = menuBar()->addMenu("主题(&T)");
@@ -726,6 +862,7 @@ void MainWindow::applyBackendUi(const QString& backend) {
         if (idx < 0) idx = ui->tckBox->findText(QStringLiteral("4"));
         ui->tckBox->setCurrentIndex(idx >= 0 ? idx : 0);
     }
+    ui->cJTAGBox->setEnabled(backend == "gslink");
     refreshDeviceList();
 }
 
@@ -795,6 +932,9 @@ void MainWindow::defaultDockLayout() {
     splitDockWidget(plotDock_, dashDock_, Qt::Horizontal);
     addDockWidget(Qt::BottomDockWidgetArea, monDock_);
     addDockWidget(Qt::BottomDockWidgetArea, logDock_);
+    addDockWidget(Qt::BottomDockWidgetArea, paramDock_);
+    /* 参数表与日志共用底部右侧页签: 三块底部面板并排会把新 dock 挤到窗口外 */
+    tabifyDockWidget(logDock_, paramDock_);
     splitDockWidget(monDock_, logDock_, Qt::Horizontal);
     monDock_->show();
     plotDock_->show();
@@ -830,7 +970,11 @@ void MainWindow::beginTimelineSegment() {
 void MainWindow::onConnectClicked() {
     const QString backend = backendBox_->currentData().toString();
     if (backend.isEmpty()) return;
-    if (!link_.load(backend)) { setStatus("加载驱动失败: " + link_.lastError(), true); return; }
+    /* cJTAG 两线模式(TCK+TMS)内置 gslink 位流不支持, 改由 gs-openocd.exe
+     * (gs32link_openocd.dll, GDB 协议) 连接 */
+    const bool cjtag = (backend == "gslink") && ui->cJTAGBox->isChecked();
+    const QString driver = cjtag ? QStringLiteral("openocd") : backend;
+    if (!link_.load(driver)) { setStatus("加载驱动失败: " + link_.lastError(), true); return; }
     /* 驱动日志转发到日志面板(驱动线程 → UI 线程 queued), 替代弹控制台 */
     link_.setLogHandler([this](const QString& s) {
         const QString line = s.trimmed();
@@ -875,18 +1019,16 @@ void MainWindow::onConnectClicked() {
                           .arg(QString::fromLatin1(chip->name)), true);
             return;
         }
-        /* 精确型号校验: 把该型号的期望部件号签名一并下发, 驱动连接后
-         * 读芯片 OTP 信息块比对; 表里没有的型号 pseq=0, 跳过精确校验. */
-        const ChipPartInfo* pinfo = findChipPartInfo(chip->name);
+        /* 型号信息一并下发: 驱动只校验 JTAG IDCODE; OTP 部件号信息只记录日志,
+         * 不影响连接(与 GS32Prog 一致: 未烧写 OTP 的板子照样能连). */
         bExtra = QString("{\"model\":\"%1\",\"idcode\":%2,\"taps\":%3,\"tap\":%4,"
-                         "\"pseq\":%5,\"pfreq\":%6,\"pflash\":%7}")
+                         "\"part_number\":\"%5\",\"cJTAG\":%6}")
                      .arg(QString::fromLatin1(chip->name))
                      .arg(QString::number(chip->idcode))
                      .arg(chip->taps)
                      .arg(chip->tap)
-                     .arg(pinfo ? pinfo->devSeq : 0)
-                     .arg(pinfo ? pinfo->freqMHz : 0)
-                     .arg(pinfo ? pinfo->flashIdx : 0)
+                     .arg(QString::fromLatin1(chip->name))
+                     .arg(cjtag ? 1 : 0)
                      .toUtf8();
     }
     /* OpenOCD/J-Link/CAN 把目标型号传给驱动; Uart/仿真仍用 riscv32 */
@@ -907,7 +1049,19 @@ void MainWindow::onConnectClicked() {
         cfg.speed_khz = tck ? uint32_t(tck->currentText().toInt()) : 750000;
     else
         cfg.speed_khz = tck ? uint32_t(tck->currentText().toInt() * 1000) : 4000;
-    if (!link_.open(cfg)) { setStatus("连接失败: " + link_.lastErrorText(), true); link_.close(); return; }
+    if (!link_.open(cfg)) {
+        /* 状态栏只给简短原因; 完整细节(D2XX/libftdi 错误链、判据字段)驱动已逐行打到日志面板 */
+        QString brief = link_.lastErrorText();
+        if (brief.contains("device not found") || brief.contains("未找到"))
+            brief = "device not found";
+        else if (brief.startsWith("目标不匹配"))
+            brief = "目标不匹配";
+        else if (brief.startsWith("partnumber mismatch"))
+            brief = "部件号不匹配";
+        setStatus("连接失败: " + brief, true);
+        link_.close();
+        return;
+    }
     connectedBackend_ = backend;
     if (dashboard_) dashboard_->setArrayLive(true);
     /* 新连接 = 新会话时间轴, 清空旧波形/历史 */
@@ -1084,6 +1238,7 @@ void MainWindow::setConnControlsEnabled(bool on) {
     backendBox_->setEnabled(on);
     ui->deviceBox->setEnabled(on);
     ui->tckBox->setEnabled(on);
+    ui->cJTAGBox->setEnabled(on && backendBox_->currentData().toString() == "gslink");
     intervalSpin_->setEnabled(on || (!connectedBackend_.isEmpty() &&
                                      !engine_->running() && !stopping_));
 }
@@ -1473,6 +1628,7 @@ void MainWindow::onStats(const EngineStats& st) {
 void MainWindow::onUiTick() {
     monDock_->refresh();
     dashboard_->refresh();
+    if (paramTable_) paramTable_->refresh();
 }
 
 void MainWindow::onExportCsv() {
@@ -1543,6 +1699,120 @@ void MainWindow::onWriteLeaf(int leafIdx) {
 
 void MainWindow::onDashboardWrite(const QString& path, double value) {
     writeVariable(path, value, false);
+}
+
+/* 参数表"写入全部": 按表内顺序逐个写, 只记一条汇总(逐条 setStatus 会刷屏) */
+void MainWindow::onParamWriteAll() {
+    if (!paramTable_ || !model_) return;
+    if (connectedBackend_.isEmpty() || !link_.isLoaded()) {
+        setStatus("参数表: 尚未连接目标", true);
+        return;
+    }
+    int ok = 0;
+    QString failed;
+    const auto list = paramTable_->targetWrites();
+    for (const auto& w : list) {
+        const int li = model_->leafIndexByPath(w.first);
+        if (li < 0) {
+            if (failed.isEmpty()) failed = QString("%1(未找到变量)").arg(w.first);
+            continue;
+        }
+        const WriteResult r = VariableWriter::write(&link_, model_->leaf(li).def, w.second);
+        if (r.ok) {
+            ++ok;
+            model_->setLeafCurrent(li, r.readback);
+        } else if (failed.isEmpty()) {
+            failed = QString("%1(%2)").arg(w.first, r.error);
+        }
+    }
+    if (failed.isEmpty())
+        setStatus(QString("参数表: 已写入 %1 项").arg(ok));
+    else
+        setStatus(QString("参数表: 写入 %1/%2 项, 失败: %3")
+                      .arg(ok).arg(list.size()).arg(failed), true);
+}
+
+void MainWindow::syncWorkspaceActions() {
+    if (wsGenericAct_) wsGenericAct_->setChecked(workspace_ == QLatin1String("generic"));
+    if (wsMotorAct_)   wsMotorAct_->setChecked(workspace_ == QLatin1String("motor"));
+}
+
+/* 工作区切换: 存当前 -> 清显示 -> 载入目标 -> 按需重配采样 */
+void MainWindow::switchWorkspace(const QString& mode) {
+    const QString target = (mode == QLatin1String("motor")) ? QStringLiteral("motor")
+                                                            : QStringLiteral("generic");
+    if (target == workspace_) {
+        syncWorkspaceActions();
+        return;
+    }
+
+    /* 1) 保存当前工作区 */
+    {
+        QSettings s;
+        s.beginGroup(workspaceGroup());
+        s.setValue("rate", intervalSpin_->value());
+        s.setValue("dockState", saveState());
+        varDialog_->saveState(s);
+        saveSessionLeaves(s);
+        dashboard_->saveState(s);
+        if (paramTable_) paramTable_->saveState(s);
+        s.endGroup();
+    }
+
+    /* 2) 清空当前显示, 避免两个工作区的变量/组件混在一起 */
+    plot_->clearData();
+    history_.clear();
+    timelineStarted_ = false;
+    timelineRawBaseNs_ = timelineLogicalBaseNs_ = lastLogicalNs_ = 0;
+    {
+        const QSignalBlocker block(model_);
+        model_->clear();
+    }
+    varDialog_->clearMonitoredChecks();
+    dashboard_->clearAll();
+    if (paramTable_) paramTable_->clearAll();
+
+    /* 3) 载入目标工作区 */
+    workspace_ = target;
+    QSettings s;
+    s.setValue("workspace/active", workspace_);
+    {
+        QSettings ws;
+        ws.beginGroup(workspaceGroup());
+        varDialog_->restoreState(ws);
+        dashboard_->restoreState(ws);
+        if (paramTable_) paramTable_->restoreState(ws);
+        restoreSessionLeaves(ws);
+        ws.endGroup();
+    }
+    const int rate = s.value(workspaceGroup() + "/rate",
+                             target == QLatin1String("motor") ? 500 : rateHz()).toInt();
+    intervalSpin_->setValue(std::clamp(rate > 0 ? rate : 500, 1, 10000));
+
+    /* 4) 布局与面板显隐(参数表只属于电机工作区) */
+    const QByteArray dockState = s.value(workspaceGroup() + "/dockState").toByteArray();
+    if (!dockState.isEmpty()) restoreState(dockState);
+    if (paramDock_) {
+        if (target == QLatin1String("motor")) {
+            tabifyDockWidget(logDock_, paramDock_);
+            paramDock_->show();
+            paramDock_->raise();
+        } else {
+            paramDock_->hide();
+        }
+    }
+
+    /* 5) 刷新界面; 采样中会自动停止并按新变量集重启 */
+    monDock_->rebuild();
+    syncPlotChannels();
+    dashboard_->refresh();
+    if (paramTable_) paramTable_->refresh();
+    syncWorkspaceActions();
+    reconfigureEngine();
+    updateStartAction();
+    setStatus(QString("工作区：%1")
+                  .arg(target == QLatin1String("motor") ? "电机控制" : "普通监测")
+                  + (engine_->running() ? QString("（重配采样 %1 Hz）").arg(rateHz()) : QString()));
 }
 
 /* ---------------- 仿真演示 ---------------- */

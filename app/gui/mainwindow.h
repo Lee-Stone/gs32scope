@@ -22,10 +22,12 @@ class QLabel;
 class QAction;
 class QActionGroup;
 class QLineEdit;
+class QToolButton;
 class QDockWidget;
 class LogView;
 class VariableDialog;
 class DashboardWidget;
+class ParamTableWidget;
 struct ArrayInfo;
 
 namespace Ui { class MainWindow; }
@@ -62,6 +64,9 @@ private slots:
     void onClearPlot();
     void onWriteLeaf(int leafIdx);
     void onDashboardWrite(const QString& path, double value);
+    void onParamWriteAll();
+    void switchWorkspace(const QString& mode);
+    void syncWorkspaceActions();
     void onSimDemo();
     void onStreamDemo();
 
@@ -126,6 +131,15 @@ private:
     PlotWidget*  plot_ = nullptr;
     MonitorDock* monDock_ = nullptr;
     DashboardWidget* dashboard_ = nullptr;
+    ParamTableWidget* paramTable_ = nullptr;
+    QDockWidget* paramDock_ = nullptr;
+    /* 工作区: generic = 普通监测, motor = 电机控制 */
+    QString      workspace_ = QStringLiteral("generic");
+    QToolButton* wsGenericBtn_ = nullptr;
+    QToolButton* wsMotorBtn_ = nullptr;
+    QAction*     wsGenericAct_ = nullptr;
+    QAction*     wsMotorAct_ = nullptr;
+    QString      workspaceGroup() const { return QStringLiteral("workspace/") + workspace_; }
     QDockWidget* plotDock_ = nullptr;
     QDockWidget* dashDock_ = nullptr;
     QDockWidget* logDock_ = nullptr;

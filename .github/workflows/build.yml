@@ -3,20 +3,29 @@ name: Build GS32Scope
 on:
   workflow_dispatch:
   push:
-    branches: [main, GS32Scope]
-    paths:
-      - ".github/workflows/build.yml"
-      - "src/**"
-      - "gs32link/**"
-      - "third_party/**"
-      - "CMakeLists.txt"
+    branches: [GS32Scope]
+  pull_request:
+    branches: [GS32Scope]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
-    runs-on: windows-latest
+    name: Windows x64 Release
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      PACKAGE_NAME: GS32Scope-windows-x64
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Setup MSYS2 (UCRT64)
         uses: msys2/setup-msys2@v2
@@ -31,19 +40,27 @@ jobs:
       - name: Configure and build
         shell: msys2 {0}
         run: |
-          set -e
+          set -euo pipefail
           cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
-          cmake --build build -j"$(nproc)"
-          ls -l build/GS32Scope.exe build/drivers/gs32link_gslink.dll
+          cmake --build build --parallel "$(nproc)"
+
+      - name: Package and smoke test
+        shell: pwsh
+        run: ./.github/scripts/package-windows.ps1 -BuildDirectory build -OutputDirectory "dist/$env:PACKAGE_NAME"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        id: upload
+        uses: actions/upload-artifact@v7
         with:
-          name: GS32Scope
-          path: |
-            build/GS32Scope.exe
-            build/*.dll
-            build/gdb.exe
-            build/imgui.ini
-            build/drivers/gs32link_gslink.dll
+          name: ${{ env.PACKAGE_NAME }}
+          path: dist/${{ env.PACKAGE_NAME }}/
           if-no-files-found: error
+
+      - name: Link the package in the run summary
+        shell: pwsh
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          "## Windows x64 Release" >> $env:GITHUB_STEP_SUMMARY
+          "Commit: $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+          "[Download $env:PACKAGE_NAME]($env:ARTIFACT_URL)" >> $env:GITHUB_STEP_SUMMARY

@@ -106,6 +106,8 @@ cmake --build build -j8
 
 构建会同时生成 `build/drivers/gs32link_gslink.dll`，并复制 `glfw3.dll`、`libspdlog.dll`、`gdb.exe`、`imgui.ini`、字体与 MinGW 运行库到可执行文件目录，`build\GS32Scope.exe` 可直接运行。
 
+推送到 `GS32Scope` 或向该分支提交拉取请求时，GitHub Actions 会构建 Windows x64 Release，并验证程序的命令行入口、GDB 和 JTAG 驱动能从构建包加载。构建成功后，可从该次运行的 Artifacts 下载 `GS32Scope-windows-x64`，完整解压后运行其中的 `GS32Scope.exe`。
+
 ## 运行
 
 ```powershell

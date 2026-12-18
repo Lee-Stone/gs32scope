@@ -11,6 +11,7 @@
 class PlotHandler
 {
    public:
+	std::string nextPlotName(Plot::Type type = Plot::Type::CURVE) const;
 	std::shared_ptr<Plot> addPlot(const std::string& name);
 	bool removePlot(const std::string& name);
 	bool renamePlot(const std::string& oldName, const std::string& newName);

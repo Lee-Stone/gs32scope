@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <future>
+#include <iomanip>
 #include <set>
 #include <vector>
 #include <sstream>
@@ -22,6 +23,7 @@
 #include "glfw3.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
+#include "imgui_impl_opengl2.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -67,11 +69,11 @@ std::string Gui::preferencesFilePath() const
 
 void Gui::loadPreferences()
 {
+	uiTheme_ = UiTheme::Dark;
 	uiScale_ = 1.0f;
 	floatPrecision_ = 6;
 	projectAutoSave_ = true;
 	sampleMemoryLimitMB_ = 1024;
-	usageStatistics_ = false;
 	screenshotDirectory_.clear();
 	screenshotFileName_ = "GS32Scope_screenshot";
 	screenshotIncrement_ = true;
@@ -90,11 +92,22 @@ void Gui::loadPreferences()
 	mINI::INIStructure ini;
 	if (file.read(ini))
 	{
+		const std::string theme = ini["general"].get("ui_theme");
+		if (theme == "light")
+			uiTheme_ = UiTheme::Light;
+		else if (theme == "system")
+			uiTheme_ = UiTheme::System;
+
 		try
 		{
+			const std::string scaleRev = ini["general"].get("ui_scale_rev");
 			const std::string scale = ini["general"].get("ui_scale");
-			if (!scale.empty())
-				uiScale_ = std::stof(scale) / 100.0f;
+			if (!scale.empty() && (scaleRev == "2" || scaleRev == "3"))
+			{
+				const float percent = std::stof(scale);
+				if (std::isfinite(percent))
+					uiScale_ = percent / (scaleRev == "2" ? 100.0f * uiScaleBaseline_ : 100.0f);
+			}
 			const std::string precision = ini["general"].get("float_precision");
 			if (!precision.empty())
 				floatPrecision_ = std::stoi(precision);
@@ -107,9 +120,6 @@ void Gui::loadPreferences()
 			const std::string memory = ini["general"].get("sample_memory_limit_mb");
 			if (!memory.empty())
 				sampleMemoryLimitMB_ = static_cast<uint32_t>(std::max(0, std::stoi(memory)));
-			const std::string usage = ini["general"].get("usage_statistics");
-			if (!usage.empty())
-				usageStatistics_ = usage == "true";
 			const std::string shotDir = ini["general"].get("screenshot_directory");
 			if (!shotDir.empty())
 				screenshotDirectory_ = shotDir;
@@ -130,7 +140,7 @@ void Gui::loadPreferences()
 		{
 		}
 	}
-	uiScale_ = std::clamp(uiScale_, 0.75f, 2.0f);
+	uiScale_ = std::clamp(uiScale_, minUiScalePercent_ / 100.0f, maxUiScalePercent_ / 100.0f);
 	floatPrecision_ = std::clamp(floatPrecision_, 0, 9);
 
 	if (viewerDataHandler)
@@ -148,12 +158,14 @@ void Gui::savePreferences()
 	mINI::INIFile file(preferencesFilePath());
 	mINI::INIStructure ini;
 	file.read(ini);
+	ini["general"]["ui_theme"] = uiTheme_ == UiTheme::Light ? "light" : uiTheme_ == UiTheme::System ? "system" : "dark";
 	ini["general"]["ui_scale"] = std::to_string(int(std::lround(uiScale_ * 100.0f)));
+	ini["general"]["ui_scale_rev"] = "3";
 	ini["general"]["float_precision"] = std::to_string(floatPrecision_);
 	ini["general"]["project_auto_save"] = projectAutoSave_ ? "true" : "false";
 	ini["general"]["log_directory"] = logDirectory_;
 	ini["general"]["sample_memory_limit_mb"] = std::to_string(sampleMemoryLimitMB_);
-	ini["general"]["usage_statistics"] = usageStatistics_ ? "true" : "false";
+	ini["general"].remove("usage_statistics");
 	ini["general"]["screenshot_directory"] = screenshotDirectory_;
 	ini["general"]["screenshot_file_name"] = screenshotFileName_;
 	ini["general"]["screenshot_increment"] = screenshotIncrement_ ? "true" : "false";
@@ -172,7 +184,7 @@ void Gui::savePreferences()
 
 void Gui::applyUiStyle()
 {
-	GuiHelper::contentScale = dpiScale_ * uiScale_;
+	GuiHelper::contentScale = dpiScale_ * uiScaleBaseline_ * uiScale_;
 	GuiHelper::floatPrecision = floatPrecision_;
 	Plot::floatPrecision = floatPrecision_;
 	if (styleInitialized_)
@@ -180,7 +192,9 @@ void Gui::applyUiStyle()
 		ImGui::GetStyle() = baseStyle_;
 		ImGui::GetStyle().ScaleAllSizes(GuiHelper::contentScale);
 	}
-	ImGui::GetIO().FontGlobalScale = uiScale_;
+	ImGui::GetIO().FontGlobalScale = 1.0f;
+	if (styleInitialized_ && fontsReady_)
+		fontReloadPending_ = true;
 }
 
 
@@ -236,8 +250,8 @@ std::string findChineseFont()
 
 void configureBaseStyle(ImGuiStyle& st)
 {
-	st.WindowRounding = 12.0f;
-	st.ChildRounding = 10.0f;
+	st.WindowRounding = 8.0f;
+	st.ChildRounding = 4.0f;
 	st.FrameRounding = 4.0f;
 	st.PopupRounding = 8.0f;
 	st.ScrollbarRounding = 8.0f;
@@ -248,27 +262,27 @@ void configureBaseStyle(ImGuiStyle& st)
 	st.PopupBorderSize = 1.0f;
 	st.FrameBorderSize = 0.0f;
 	st.TabBorderSize = 0.0f;
-	st.WindowPadding = ImVec2(12, 12);
-	st.FramePadding = ImVec2(10, 6);
-	st.ItemSpacing = ImVec2(8, 6);
+	st.WindowPadding = ImVec2(6, 6);
+	st.FramePadding = ImVec2(5, 2);
+	st.ItemSpacing = ImVec2(8, 4);
 	st.ItemInnerSpacing = ImVec2(6, 5);
-	st.CellPadding = ImVec2(8, 5);
+	st.CellPadding = ImVec2(7, 2);
 	st.ScrollbarSize = 16.0f;
 	st.GrabMinSize = 12.0f;
 
-	st.Colors[ImGuiCol_Text] = ImVec4(0.90f, 0.91f, 0.93f, 1.00f);
+	st.Colors[ImGuiCol_Text] = ImVec4(0.95f, 0.96f, 0.98f, 1.00f);
 	st.Colors[ImGuiCol_TextDisabled] = ImVec4(0.46f, 0.48f, 0.52f, 1.00f);
 	st.Colors[ImGuiCol_WindowBg] = ImVec4(0.110f, 0.110f, 0.120f, 1.00f);
-	st.Colors[ImGuiCol_ChildBg] = ImVec4(0.085f, 0.085f, 0.090f, 1.00f);
+	st.Colors[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
 	st.Colors[ImGuiCol_PopupBg] = ImVec4(0.105f, 0.105f, 0.115f, 1.00f);
 	st.Colors[ImGuiCol_Border] = ImVec4(0.225f, 0.235f, 0.255f, 1.00f);
 	st.Colors[ImGuiCol_BorderShadow] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-	st.Colors[ImGuiCol_FrameBg] = ImVec4(0.12f, 0.20f, 0.31f, 1.00f);
+	st.Colors[ImGuiCol_FrameBg] = ImVec4(0.14f, 0.21f, 0.32f, 1.00f);
 	st.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.16f, 0.27f, 0.41f, 1.00f);
 	st.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.20f, 0.34f, 0.51f, 1.00f);
 	st.Colors[ImGuiCol_TitleBg] = ImVec4(0.11f, 0.11f, 0.12f, 1.00f);
-	st.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.13f, 0.15f, 0.18f, 1.00f);
-	st.Colors[ImGuiCol_MenuBarBg] = ImVec4(0.115f, 0.115f, 0.125f, 1.00f);
+	st.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.153f, 0.153f, 0.173f, 1.00f);
+	st.Colors[ImGuiCol_MenuBarBg] = ImVec4(0.14f, 0.14f, 0.15f, 1.00f);
 	st.Colors[ImGuiCol_ScrollbarBg] = ImVec4(0.08f, 0.08f, 0.09f, 1.00f);
 	st.Colors[ImGuiCol_ScrollbarGrab] = ImVec4(0.25f, 0.27f, 0.30f, 1.00f);
 	st.Colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.34f, 0.37f, 0.42f, 1.00f);
@@ -276,13 +290,13 @@ void configureBaseStyle(ImGuiStyle& st)
 	st.Colors[ImGuiCol_CheckMark] = ImVec4(0.30f, 0.60f, 0.95f, 1.00f);
 	st.Colors[ImGuiCol_SliderGrab] = ImVec4(0.25f, 0.47f, 0.72f, 1.00f);
 	st.Colors[ImGuiCol_SliderGrabActive] = ImVec4(0.34f, 0.60f, 0.88f, 1.00f);
-	st.Colors[ImGuiCol_Button] = ImVec4(0.16f, 0.28f, 0.43f, 1.00f);
-	st.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.22f, 0.38f, 0.58f, 1.00f);
-	st.Colors[ImGuiCol_ButtonActive] = ImVec4(0.12f, 0.22f, 0.35f, 1.00f);
-	st.Colors[ImGuiCol_Header] = ImVec4(0.17f, 0.20f, 0.25f, 1.00f);
+	st.Colors[ImGuiCol_Button] = ImVec4(0.17f, 0.30f, 0.46f, 1.00f);
+	st.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.22f, 0.40f, 0.63f, 1.00f);
+	st.Colors[ImGuiCol_ButtonActive] = ImVec4(0.14f, 0.24f, 0.39f, 1.00f);
+	st.Colors[ImGuiCol_Header] = ImVec4(0.16f, 0.26f, 0.39f, 1.00f);
 	st.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.22f, 0.29f, 0.39f, 1.00f);
 	st.Colors[ImGuiCol_HeaderActive] = ImVec4(0.24f, 0.34f, 0.47f, 1.00f);
-	st.Colors[ImGuiCol_Separator] = ImVec4(0.23f, 0.24f, 0.27f, 1.00f);
+	st.Colors[ImGuiCol_Separator] = ImVec4(0.27f, 0.27f, 0.29f, 1.00f);
 	st.Colors[ImGuiCol_SeparatorHovered] = ImVec4(0.35f, 0.45f, 0.60f, 1.00f);
 	st.Colors[ImGuiCol_SeparatorActive] = ImVec4(0.40f, 0.55f, 0.75f, 1.00f);
 	st.Colors[ImGuiCol_ResizeGrip] = ImVec4(0.22f, 0.28f, 0.38f, 0.60f);
@@ -290,20 +304,20 @@ void configureBaseStyle(ImGuiStyle& st)
 	st.Colors[ImGuiCol_ResizeGripActive] = ImVec4(0.35f, 0.52f, 0.78f, 0.90f);
 	st.Colors[ImGuiCol_Tab] = ImVec4(0.14f, 0.15f, 0.17f, 1.00f);
 	st.Colors[ImGuiCol_TabHovered] = ImVec4(0.22f, 0.35f, 0.53f, 1.00f);
-	st.Colors[ImGuiCol_TabActive] = ImVec4(0.18f, 0.31f, 0.48f, 1.00f);
+	st.Colors[ImGuiCol_TabActive] = ImVec4(0.21f, 0.21f, 0.24f, 1.00f);
 	st.Colors[ImGuiCol_TabUnfocused] = ImVec4(0.13f, 0.14f, 0.16f, 1.00f);
-	st.Colors[ImGuiCol_TabUnfocusedActive] = ImVec4(0.16f, 0.24f, 0.35f, 1.00f);
+	st.Colors[ImGuiCol_TabUnfocusedActive] = ImVec4(0.20f, 0.20f, 0.23f, 1.00f);
 	st.Colors[ImGuiCol_TableHeaderBg] = ImVec4(0.17f, 0.18f, 0.20f, 1.00f);
 	st.Colors[ImGuiCol_TableBorderStrong] = ImVec4(0.23f, 0.24f, 0.27f, 1.00f);
 	st.Colors[ImGuiCol_TableBorderLight] = ImVec4(0.18f, 0.19f, 0.21f, 1.00f);
 	st.Colors[ImGuiCol_TableRowBg] = ImVec4(0.11f, 0.11f, 0.12f, 1.00f);
 	st.Colors[ImGuiCol_TableRowBgAlt] = ImVec4(0.125f, 0.125f, 0.135f, 1.00f);
 	st.Colors[ImGuiCol_TextSelectedBg] = ImVec4(0.22f, 0.38f, 0.58f, 0.60f);
-	st.Colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0.02f, 0.02f, 0.03f, 0.55f);
+	st.Colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0.80f, 0.80f, 0.80f, 0.16f);
 
 	ImPlotStyle& ps = ImPlot::GetStyle();
 	ps.PlotBorderSize = 1.0f;
-	ps.PlotPadding = ImVec2(10, 10);
+	ps.PlotPadding = ImVec2(5, 5);
 	ps.LabelPadding = ImVec2(4, 4);
 	ps.LegendPadding = ImVec2(6, 4);
 	ps.LegendInnerPadding = ImVec2(4, 4);
@@ -323,7 +337,124 @@ void configureBaseStyle(ImGuiStyle& st)
 	ps.Colors[ImPlotCol_AxisGrid] = ImVec4(0.33f, 0.35f, 0.39f, 0.50f);
 	ps.Colors[ImPlotCol_AxisTick] = ImVec4(0.45f, 0.47f, 0.51f, 1.00f);
 }
+
+ImVec4 rgb(unsigned hex)
+{
+	return ImVec4(((hex >> 16) & 0xff) / 255.0f, ((hex >> 8) & 0xff) / 255.0f, (hex & 0xff) / 255.0f, 1.0f);
+}
+
+void configureLightColors(ImGuiStyle& st)
+{
+	ImGui::StyleColorsLight(&st);
+	ImPlot::StyleColorsLight();
+
+	const ImVec4 ink = rgb(0x211A1E);
+	const ImVec4 white = rgb(0xFFFFFF);
+	const ImVec4 paper = rgb(0xFBF8FA);
+	const ImVec4 line = rgb(0xDDD1D7);
+	const ImVec4 pink = rgb(0xDC8DA3);
+	const ImVec4 rose = rgb(0x9D3658);
+	const ImVec4 palePink = rgb(0xF3DCE4);
+	const ImVec4 softPink = rgb(0xEEC5D2);
+	auto* colors = st.Colors;
+
+	colors[ImGuiCol_Text] = ink;
+	colors[ImGuiCol_TextDisabled] = rgb(0x756870);
+	colors[ImGuiCol_WindowBg] = white;
+	colors[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
+	colors[ImGuiCol_PopupBg] = white;
+	colors[ImGuiCol_Border] = line;
+	colors[ImGuiCol_TitleBg] = paper;
+	colors[ImGuiCol_TitleBgActive] = palePink;
+	colors[ImGuiCol_TitleBgCollapsed] = paper;
+	colors[ImGuiCol_MenuBarBg] = paper;
+	colors[ImGuiCol_DockingEmptyBg] = GuiHelper::backdropColor();
+
+	colors[ImGuiCol_FrameBg] = palePink;
+	colors[ImGuiCol_FrameBgHovered] = softPink;
+	colors[ImGuiCol_FrameBgActive] = softPink;
+	colors[ImGuiCol_Button] = pink;
+	colors[ImGuiCol_ButtonHovered] = rgb(0xE59DB0);
+	colors[ImGuiCol_ButtonActive] = rgb(0xD5859D);
+	colors[ImGuiCol_CheckMark] = rose;
+	colors[ImGuiCol_SliderGrab] = rgb(0xC77B93);
+	colors[ImGuiCol_SliderGrabActive] = pink;
+	colors[ImGuiCol_Header] = palePink;
+	colors[ImGuiCol_HeaderHovered] = softPink;
+	colors[ImGuiCol_HeaderActive] = pink;
+
+	colors[ImGuiCol_Tab] = paper;
+	colors[ImGuiCol_TabHovered] = softPink;
+	colors[ImGuiCol_TabActive] = palePink;
+	colors[ImGuiCol_TabUnfocused] = paper;
+	colors[ImGuiCol_TabUnfocusedActive] = palePink;
+	colors[ImGuiCol_TableHeaderBg] = rgb(0xF3EDF0);
+	colors[ImGuiCol_TableBorderStrong] = line;
+	colors[ImGuiCol_TableBorderLight] = rgb(0xEDE5E9);
+	colors[ImGuiCol_TableRowBg] = white;
+	colors[ImGuiCol_TableRowBgAlt] = paper;
+	colors[ImGuiCol_ScrollbarBg] = paper;
+	colors[ImGuiCol_ScrollbarGrab] = softPink;
+	colors[ImGuiCol_ScrollbarGrabHovered] = pink;
+	colors[ImGuiCol_ScrollbarGrabActive] = rose;
+
+	colors[ImGuiCol_Separator] = line;
+	colors[ImGuiCol_SeparatorHovered] = pink;
+	colors[ImGuiCol_SeparatorActive] = rose;
+	colors[ImGuiCol_ResizeGrip] = softPink;
+	colors[ImGuiCol_ResizeGripHovered] = pink;
+	colors[ImGuiCol_ResizeGripActive] = rose;
+	colors[ImGuiCol_DockingPreview] = ImVec4(pink.x, pink.y, pink.z, 0.55f);
+	colors[ImGuiCol_TextSelectedBg] = softPink;
+	colors[ImGuiCol_NavHighlight] = rose;
+	colors[ImGuiCol_DragDropTarget] = rose;
+	colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0.19f, 0.12f, 0.16f, 0.20f);
+
+	auto* plotColors = ImPlot::GetStyle().Colors;
+	plotColors[ImPlotCol_FrameBg] = white;
+	plotColors[ImPlotCol_PlotBg] = white;
+	plotColors[ImPlotCol_PlotBorder] = line;
+	plotColors[ImPlotCol_LegendBg] = paper;
+	plotColors[ImPlotCol_LegendBorder] = line;
+	plotColors[ImPlotCol_LegendText] = ink;
+	plotColors[ImPlotCol_TitleText] = ink;
+	plotColors[ImPlotCol_InlayText] = ink;
+	plotColors[ImPlotCol_AxisText] = rgb(0x50444C);
+	plotColors[ImPlotCol_AxisGrid] = rgb(0xE8E1E5);
+	plotColors[ImPlotCol_AxisTick] = rgb(0xB5A7AF);
+	plotColors[ImPlotCol_AxisBgHovered] = palePink;
+	plotColors[ImPlotCol_AxisBgActive] = softPink;
+	plotColors[ImPlotCol_Selection] = rose;
+}
+
+bool systemUsesLightTheme()
+{
+#ifdef _WIN32
+	DWORD value = 0;
+	DWORD size = sizeof(value);
+	return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+						L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS && value != 0;
+#else
+	return false;
+#endif
+}
 } // namespace
+
+void Gui::updateUiTheme()
+{
+	const bool light = uiTheme_ == UiTheme::Light || (uiTheme_ == UiTheme::System && systemUsesLightTheme());
+	if (styleInitialized_ && GuiHelper::lightTheme == light)
+		return;
+
+	GuiHelper::lightTheme = light;
+	ImGui::StyleColorsDark(&baseStyle_);
+	ImPlot::StyleColorsDark();
+	configureBaseStyle(baseStyle_);
+	if (light)
+		configureLightColors(baseStyle_);
+
+	std::copy_n(baseStyle_.Colors, ImGuiCol_COUNT, ImGui::GetStyle().Colors);
+}
 
 static void glfw_error_callback(int error, const char* description)
 {
@@ -338,15 +469,112 @@ static float getContentScale(GLFWwindow* window)
 	return (xscale + yscale) / 2.0f;
 }
 
+void Gui::loadFonts(float fontPx)
+{
+	ImGuiIO& io = ImGui::GetIO();
+	const std::string notoMedium = findAsset("fonts/noto/NotoSansCJKsc-Medium.otf");
+	const std::string notoBold = findAsset("fonts/noto/NotoSansCJKsc-Bold.otf");
+	const std::string bodyPath = !notoMedium.empty() ? notoMedium : (!notoBold.empty() ? notoBold : findChineseFont());
+	const std::string faFont = findAsset("fonts/fontawesome/fa-solid-900.ttf");
+
+	/* Compact CJK glyph set: ~2500 common characters + the handful of extra
+	   technical UI characters. This keeps the font atlas small (compatible with
+	   low-end / legacy OpenGL drivers) and startup fast. */
+	static ImVector<ImWchar> cjkRanges;
+	if (cjkRanges.empty())
+	{
+		ImFontGlyphRangesBuilder builder;
+		builder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+		builder.AddRanges(io.Fonts->GetGlyphRangesDefault());
+		builder.AddText("帧枚滞缀轴辑阈频（），。；：？！“”‘’—…×");
+		builder.BuildRanges(&cjkRanges);
+	}
+	// Keep Han characters, capitals and digits in the same font family and at the same size.
+	auto loadTextFont = [&](const std::string& path)
+	{
+		ImFontConfig text;
+		text.SizePixels = fontPx;
+		text.OversampleH = 2;
+		text.OversampleV = 2;
+		text.PixelSnapH = true;
+		ImFont* font = path.empty() ? io.Fonts->AddFontDefault(&text) :
+			io.Fonts->AddFontFromFileTTF(path.c_str(), fontPx, &text, cjkRanges.Data);
+		if (!font)
+			font = io.Fonts->AddFontDefault(&text);
+
+		if (!faFont.empty())
+		{
+			static const ImWchar iconRanges[] = {0xf000, 0xf9ff, 0};
+			ImFontConfig icons;
+			icons.MergeMode = true;
+			icons.DstFont = font;
+			icons.OversampleH = 1;
+			icons.OversampleV = 1;
+			icons.PixelSnapH = true;
+			io.Fonts->AddFontFromFileTTF(faFont.c_str(), fontPx, &icons, iconRanges);
+		}
+		return font;
+	};
+
+	uiFont_ = loadTextFont(bodyPath);
+	boldFont_ = notoBold.empty() || notoBold == bodyPath ? uiFont_ : loadTextFont(notoBold);
+	GuiHelper::boldFont = boldFont_;
+	io.FontDefault = uiFont_;
+}
+
+void Gui::reloadFonts()
+{
+	ImGuiIO& io = ImGui::GetIO();
+	io.Fonts->Clear();
+	loadFonts(18.0f * GuiHelper::contentScale);
+	io.Fonts->Build();
+	if (useOpenGL3_)
+	{
+		ImGui_ImplOpenGL3_DestroyFontsTexture();
+		ImGui_ImplOpenGL3_CreateFontsTexture();
+	}
+	else
+	{
+		ImGui_ImplOpenGL2_DestroyFontsTexture();
+		ImGui_ImplOpenGL2_CreateFontsTexture();
+	}
+}
+
 void Gui::mainThread(std::string externalPath)
 {
 	glfwSetErrorCallback(glfw_error_callback);
 	if (!glfwInit())
+	{
+		done = true;
 		return;
+	}
 
-	GLFWwindow* window = glfwCreateWindow(1500, 1000, (std::string("GS32Scope | ") + projectConfigPath).c_str(), NULL, NULL);
+	/* Request an OpenGL 3.0 context BEFORE creating the window. On machines
+	   without a 3.x driver (VMs, remote desktop, basic display adapter), fall
+	   back to a legacy context and the OpenGL2 fixed-pipeline ImGui backend so
+	   the UI still renders instead of showing a black window. */
+	const bool forceLegacyGL = std::getenv("GS32SCOPE_FORCE_GL2") != nullptr;
+	glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+	glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
+	const std::string windowTitle = std::string("GS32Scope | ") + projectConfigPath;
+	GLFWwindow* window = forceLegacyGL ? nullptr : glfwCreateWindow(1500, 1000, windowTitle.c_str(), NULL, NULL);
+	useOpenGL3_ = (window != nullptr);
+	if (!window)
+	{
+		glfwDefaultWindowHints();
+		window = glfwCreateWindow(1500, 1000, windowTitle.c_str(), NULL, NULL);
+		useOpenGL3_ = false;
+	}
 	if (window == NULL)
+	{
+		fprintf(stderr, "Failed to create GLFW window\n");
+#ifdef _WIN32
+		MessageBoxA(nullptr, "无法创建 OpenGL 窗口，请检查显卡驱动。", "GS32Scope", MB_ICONERROR | MB_OK);
+#endif
+		glfwTerminate();
+		done = true;
 		return;
+	}
 	glfwMakeContextCurrent(window);
 	glfwMaximizeWindow(window);
 
@@ -356,99 +584,13 @@ void Gui::mainThread(std::string externalPath)
 
 	dpiScale_ = getContentScale(window);
 	loadPreferences();
-	GuiHelper::contentScale = dpiScale_ * uiScale_;
+	GuiHelper::contentScale = dpiScale_ * uiScaleBaseline_ * uiScale_;
 
 	ImGuiIO& io = ImGui::GetIO();
 	io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
-	const float fontPx = 18.0f * dpiScale_;
-	const std::string interFont = findAsset("fonts/inter/Inter_18pt-Regular.ttf");
-	const std::string interBoldFont = findAsset("fonts/inter/Inter_28pt-Bold.ttf");
-	const std::string notoMedium = findAsset("fonts/noto/NotoSansCJKsc-Medium.otf");
-	const std::string notoBold = findAsset("fonts/noto/NotoSansCJKsc-Bold.otf");
-	const std::string systemCjk = findChineseFont();
-	const std::string cjkFontPath = !notoMedium.empty() ? notoMedium : systemCjk;
-	const std::string cjkBoldPath = !notoBold.empty() ? notoBold : cjkFontPath;
-	const std::string faFont = findAsset("fonts/fontawesome/fa-solid-900.ttf");
-
-	auto addMergedFont = [&](const std::string& path, ImFont* target)
-	{
-		if (target && !path.empty())
-		{
-			ImFontConfig merged;
-			merged.MergeMode = true;
-			merged.FontNo = 0;
-			merged.OversampleH = 2;
-			merged.OversampleV = 2;
-			merged.PixelSnapH = true;
-			io.Fonts->AddFontFromFileTTF(path.c_str(), fontPx, &merged, io.Fonts->GetGlyphRangesChineseFull());
-		}
-		if (target && !faFont.empty())
-		{
-			static const ImWchar faRanges[] = {0xf000, 0xf9ff, 0};
-			ImFontConfig merged;
-			merged.MergeMode = true;
-			merged.OversampleH = 1;
-			merged.OversampleV = 1;
-			merged.PixelSnapH = true;
-			io.Fonts->AddFontFromFileTTF(faFont.c_str(), fontPx, &merged, faRanges);
-		}
-	};
-
-	ImFont* uiFont = nullptr;
-	if (!interFont.empty())
-	{
-		ImFontConfig cfg;
-		cfg.OversampleH = 2;
-		cfg.OversampleV = 2;
-		cfg.PixelSnapH = true;
-		uiFont = io.Fonts->AddFontFromFileTTF(interFont.c_str(), fontPx, &cfg, io.Fonts->GetGlyphRangesDefault());
-	}
-	if (!uiFont && !cjkFontPath.empty())
-	{
-		ImFontConfig cfg;
-		cfg.FontNo = 0;
-		cfg.OversampleH = 2;
-		cfg.OversampleV = 2;
-		cfg.PixelSnapH = true;
-		uiFont = io.Fonts->AddFontFromFileTTF(cjkFontPath.c_str(), fontPx, &cfg, io.Fonts->GetGlyphRangesChineseFull());
-	}
-	if (uiFont && !interFont.empty())
-		addMergedFont(cjkFontPath, uiFont);
-
-	ImFont* boldFont = nullptr;
-	if (!interBoldFont.empty())
-	{
-		ImFontConfig cfg;
-		cfg.OversampleH = 2;
-		cfg.OversampleV = 2;
-		cfg.PixelSnapH = true;
-		boldFont = io.Fonts->AddFontFromFileTTF(interBoldFont.c_str(), fontPx, &cfg, io.Fonts->GetGlyphRangesDefault());
-	}
-	if (!boldFont && !cjkBoldPath.empty())
-	{
-		ImFontConfig cfg;
-		cfg.FontNo = 0;
-		cfg.OversampleH = 2;
-		cfg.OversampleV = 2;
-		cfg.PixelSnapH = true;
-		boldFont = io.Fonts->AddFontFromFileTTF(cjkBoldPath.c_str(), fontPx, &cfg, io.Fonts->GetGlyphRangesChineseFull());
-	}
-	if (boldFont && !interBoldFont.empty())
-		addMergedFont(cjkBoldPath, boldFont);
-	if (!boldFont)
-		boldFont = uiFont;
-	boldFont_ = boldFont;
-	GuiHelper::boldFont = boldFont;
-
-	if (!uiFont)
-	{
-		ImFontConfig cfg;
-		cfg.SizePixels = fontPx;
-		uiFont = io.Fonts->AddFontDefault(&cfg);
-	}
-	io.FontDefault = uiFont;
+	loadFonts(18.0f * GuiHelper::contentScale);
 
 	static const ImGuiLocEntry locEntries[] = {
 		{ImGuiLocKey_TableSizeOne, "调整为默认宽度"},
@@ -462,26 +604,39 @@ void Gui::mainThread(std::string externalPath)
 	};
 	ImGui::LocalizeRegisterEntries(locEntries, IM_ARRAYSIZE(locEntries));
 
-	ImGui::StyleColorsDark();
-	ImPlot::StyleColorsDark();
-	configureBaseStyle(ImGui::GetStyle());
-	baseStyle_ = ImGui::GetStyle();
+	updateUiTheme();
 	styleInitialized_ = true;
 	applyUiStyle();
 
-	glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-	glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
 	ImGui_ImplGlfw_InitForOpenGL(window, true);
-	ImGui_ImplOpenGL3_Init("#version 130");
-
-	ImGuiWindowClass window_class;
-	window_class.DockNodeFlagsOverrideSet = ImGuiDockNodeFlags_NoTabBar;
+	if (useOpenGL3_)
+	{
+		ImGui_ImplOpenGL3_Init("#version 130");
+		if (!ImGui_ImplOpenGL3_CreateDeviceObjects())
+		{
+			ImGui_ImplOpenGL3_Shutdown();
+			useOpenGL3_ = false;
+		}
+	}
+	if (!useOpenGL3_)
+		ImGui_ImplOpenGL2_Init();
+	fontsReady_ = true;
+	{
+		const char* glVersion = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+		const char* glRenderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+		if (logger)
+			logger->info("Renderer backend: {} | OpenGL {} | {}", useOpenGL3_ ? "OpenGL3" : "OpenGL2 (fallback)",
+						 glVersion ? glVersion : "unknown", glRenderer ? glRenderer : "unknown");
+	}
 
 	fileHandler->init();
 
 	jtagProbe = std::make_shared<Gs32JtagProbe>(logger);
 	debugProbeDevice = jtagProbe;
 	viewerDataHandler->setDebugProbe(debugProbeDevice);
+	auto initialProbeSettings = viewerDataHandler->getProbeSettings();
+	scanJtagDevices(initialProbeSettings);
+	viewerDataHandler->setProbeSettings(initialProbeSettings);
 
 	if (mcpServer)
 	{
@@ -496,6 +651,7 @@ void Gui::mainThread(std::string externalPath)
 
 	int lastSwapInterval = -1;
 	std::string lastWindowTitle;
+	auto nextSystemThemeCheck = std::chrono::steady_clock::now();
 	while (!done)
 	{
 		if (glfwGetWindowAttrib(window, GLFW_ICONIFIED))
@@ -512,18 +668,38 @@ void Gui::mainThread(std::string externalPath)
 			lastSwapInterval = swapInterval;
 		}
 
-		const std::string windowTitle = std::string("GS32Scope - ") + projectConfigPath;
+		const std::string windowTitle = projectConfigPath.empty() ? "GS32Scope" : "GS32Scope - " + projectConfigPath;
 		if (windowTitle != lastWindowTitle)
 		{
 			glfwSetWindowTitle(window, windowTitle.c_str());
 			lastWindowTitle = windowTitle;
 		}
 		glfwPollEvents();
-		ImGui_ImplOpenGL3_NewFrame();
+		const auto now = std::chrono::steady_clock::now();
+		if (uiThemeApplyPending_ || (uiTheme_ == UiTheme::System && now >= nextSystemThemeCheck))
+		{
+			updateUiTheme();
+			uiThemeApplyPending_ = false;
+			nextSystemThemeCheck = now + std::chrono::seconds(1);
+		}
+		if (uiScaleApplyPending_)
+		{
+			uiScaleApplyPending_ = false;
+			applyUiStyle();
+		}
+		if (fontReloadPending_)
+		{
+			fontReloadPending_ = false;
+			reloadFonts();
+		}
+		if (useOpenGL3_)
+			ImGui_ImplOpenGL3_NewFrame();
+		else
+			ImGui_ImplOpenGL2_NewFrame();
 		ImGui_ImplGlfw_NewFrame();
 
 		ImGui::NewFrame();
-		ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.060f, 0.060f, 0.065f, 1.00f));
+		ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetStyleColorVec4(ImGuiCol_MenuBarBg));
 		drawMenu();
 		drawStatusBar();
 		autoSaveProjectTick();
@@ -560,9 +736,13 @@ void Gui::mainThread(std::string externalPath)
 		/* Always paint the full framebuffer: docked panels leave a margin/gap that is
 		   not covered by any ImGui window; without an explicit clear the backbuffer
 		   can alternate between stale frames and flicker on some drivers. */
-		glClearColor(0.045f, 0.045f, 0.050f, 1.0f);
+		const ImVec4 backdrop = GuiHelper::backdropColor();
+		glClearColor(backdrop.x, backdrop.y, backdrop.z, backdrop.w);
 		glClear(GL_COLOR_BUFFER_BIT);
-		ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+		if (useOpenGL3_)
+			ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+		else
+			ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
 
 		if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
 		{
@@ -577,7 +757,10 @@ void Gui::mainThread(std::string externalPath)
 
 	logger->info("Exiting GUI main thread");
 
-	ImGui_ImplOpenGL3_Shutdown();
+	if (useOpenGL3_)
+		ImGui_ImplOpenGL3_Shutdown();
+	else
+		ImGui_ImplOpenGL2_Shutdown();
 	ImGui_ImplGlfw_Shutdown();
 	ImGui::DestroyContext();
 
@@ -608,7 +791,7 @@ void Gui::drawMenu()
 		if (ImGui::MenuItem("另存为…"))
 			saveProjectAs();
 
-		if (ImGui::MenuItem("保存图表为 PNG", "Ctrl+P", false, plotHandler->getPlotsCount() > 0))
+		if (ImGui::MenuItem("保存组件为 PNG", "Ctrl+P", false, plotHandler->getPlotsCount() > 0))
 			savePlotsToPng();
 
 		if (ImGui::MenuItem("退出"))
@@ -618,12 +801,12 @@ void Gui::drawMenu()
 	}
 	if (ImGui::BeginMenu("选项"))
 	{
-		ImGui::MenuItem("采集设置…", NULL, &showAcqusitionSettingsWindow, active);
+		ImGui::MenuItem("采集设置", NULL, &showAcqusitionSettingsWindow, active);
 		ImGui::EndMenu();
 	}
 	if (ImGui::BeginMenu("设置"))
 	{
-		ImGui::MenuItem("常规…", NULL, &showPreferencesWindow, true);
+		ImGui::MenuItem("首选项", NULL, &showPreferencesWindow, true);
 		ImGui::EndMenu();
 	}
 	if (ImGui::BeginMenu("帮助"))
@@ -636,30 +819,41 @@ void Gui::drawMenu()
 	}
 
 	const bool sampling = viewerDataHandler->getState() == DataHandlerBase::State::RUN;
-	const float statusWidth = 265.0f * GuiHelper::contentScale;
-	ImGui::SetCursorPosX(ImGui::GetWindowSize().x - statusWidth);
 	const char* badgeText = sampling ? "已连接" : "未连接";
 	const ImVec4 badgeColor = sampling ? GuiHelper::green : GuiHelper::red;
-	if (boldFont_)
-		ImGui::PushFont(boldFont_);
-	const ImVec2 textSize = ImGui::CalcTextSize(badgeText);
-	if (boldFont_)
-		ImGui::PopFont();
-	const ImVec2 badgePad(8.0f * GuiHelper::contentScale, 4.0f * GuiHelper::contentScale);
-	const ImVec2 badgePos = ImGui::GetCursorScreenPos();
-	const ImVec2 badgeSize(textSize.x + badgePad.x * 2.0f, textSize.y + badgePad.y * 2.0f);
-	const ImVec2 badgeEnd(badgePos.x + badgeSize.x, badgePos.y + badgeSize.y);
-	ImGui::GetWindowDrawList()->AddRectFilled(badgePos, badgeEnd,
-		ImGui::GetColorU32(badgeColor), 5.0f * GuiHelper::contentScale);
-	if (boldFont_)
-		ImGui::PushFont(boldFont_);
-	ImGui::GetWindowDrawList()->AddText(ImVec2(badgePos.x + badgePad.x, badgePos.y + badgePad.y),
-		IM_COL32(255, 255, 255, 255), badgeText);
-	if (boldFont_)
-		ImGui::PopFont();
-	ImGui::Dummy(badgeSize);
-	ImGui::SameLine();
-	GuiHelper::drawDescriptionWithNumber("采样率: ", viewerDataHandler->getAverageSamplingFrequency(), " Hz", 2);
+	const float scale = GuiHelper::contentScale;
+	std::ostringstream rate;
+	rate << "采样率: " << std::fixed << std::setprecision(2) << viewerDataHandler->getAverageSamplingFrequency() << " Hz";
+	const std::string rateText = rate.str();
+	const float rateWidth = ImGui::CalcTextSize(rateText.c_str()).x;
+
+	GuiHelper::pushBoldFont();
+	const ImVec2 badgeTextSize = ImGui::CalcTextSize(badgeText);
+	const float badgePadX = std::round(5.0f * scale);
+	const float badgeGap = std::round(8.0f * scale);
+	const ImVec2 badgeSize(badgeTextSize.x + 2 * badgePadX, ImGui::GetFrameHeight());
+	const float groupWidth = badgeSize.x + badgeGap + rateWidth;
+	const float rightEdge = ImGui::GetWindowWidth() - std::round(12.0f * scale);
+	const float groupStart = rightEdge - groupWidth;
+	if (groupStart >= ImGui::GetCursorPosX())
+	{
+		ImGui::SetCursorPosX(groupStart);
+		const ImVec2 badgePos = ImGui::GetCursorScreenPos();
+		const ImVec2 badgeEnd(badgePos.x + badgeSize.x, badgePos.y + badgeSize.y);
+		auto* draw = ImGui::GetWindowDrawList();
+		draw->AddRectFilled(badgePos, badgeEnd, ImGui::GetColorU32(badgeColor), 5.0f * scale);
+		draw->AddText(ImVec2(badgePos.x + badgePadX, badgePos.y + (badgeSize.y - badgeTextSize.y) * 0.5f),
+					  IM_COL32(255, 255, 255, 255), badgeText);
+		ImGui::Dummy(badgeSize);
+		GuiHelper::popBoldFont();
+		ImGui::SameLine(0.0f, badgeGap);
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextUnformatted(rateText.c_str());
+	}
+	else
+	{
+		GuiHelper::popBoldFont();
+	}
 
 	ImGui::EndMainMenuBar();
 	askShouldSaveOnExit(shouldSaveOnClose);
@@ -668,10 +862,11 @@ void Gui::drawMenu()
 
 void Gui::drawStartButton(DataHandlerBase* activeDataHandler)
 {
-	bool shouldDisableButton = (!devicesList.empty() && devicesList.front() == noDevices);
+	bool shouldDisableButton = false;
 	ImGui::BeginDisabled(shouldDisableButton);
 
 	DataHandlerBase::State state = activeDataHandler->getState();
+	const std::string readerError = activeDataHandler->getLastReaderError();
 
 	if (state == DataHandlerBase::State::RUN)
 	{
@@ -679,27 +874,24 @@ void Gui::drawStartButton(DataHandlerBase* activeDataHandler)
 		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, GuiHelper::greenLight);
 		ImGui::PushStyleColor(ImGuiCol_ButtonActive, GuiHelper::greenLightDim);
 	}
-	else if (state == DataHandlerBase::State::STOP)
+	else if (!readerError.empty())
 	{
-		if (activeDataHandler->getLastReaderError() != "")
-		{
-			ImGui::PushStyleColor(ImGuiCol_Button, GuiHelper::red);
-			ImGui::PushStyleColor(ImGuiCol_ButtonHovered, GuiHelper::redLight);
-			ImGui::PushStyleColor(ImGuiCol_ButtonActive, GuiHelper::redLightDim);
-		}
-		else
-		{
-			ImGui::PushStyleColor(ImGuiCol_Button, GuiHelper::orange);
-			ImGui::PushStyleColor(ImGuiCol_ButtonHovered, GuiHelper::orangeLight);
-			ImGui::PushStyleColor(ImGuiCol_ButtonActive, GuiHelper::orangeLightDim);
-		}
+		ImGui::PushStyleColor(ImGuiCol_Button, GuiHelper::red);
+		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, GuiHelper::redLight);
+		ImGui::PushStyleColor(ImGuiCol_ButtonActive, GuiHelper::redLightDim);
+	}
+	else
+	{
+		ImGui::PushStyleColor(ImGuiCol_Button, GuiHelper::lightTheme ? rgb(0xECE3E8) : GuiHelper::orange);
+		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, GuiHelper::lightTheme ? rgb(0xE8D5DE) : GuiHelper::orangeLight);
+		ImGui::PushStyleColor(ImGuiCol_ButtonActive, GuiHelper::lightTheme ? rgb(0xDFC7D3) : GuiHelper::orangeLightDim);
 	}
 
 	const float available = ImGui::GetContentRegionAvail().x;
 	const float buttonGap = ImGui::GetStyle().ItemSpacing.x;
-	const float singleWidth = std::clamp(available * 0.28f, 96.0f * GuiHelper::contentScale, 150.0f * GuiHelper::contentScale);
+	const float singleWidth = std::clamp(available * 0.25f, 96.0f * GuiHelper::contentScale, 150.0f * GuiHelper::contentScale);
 	const float mainWidth = (available > singleWidth + buttonGap) ? (available - singleWidth - buttonGap) : available;
-	const float bigButtonH = 56.0f * GuiHelper::contentScale;
+	const float bigButtonH = 50.0f * GuiHelper::contentScale;
 
 	std::string runLabel;
 	if (state == DataHandlerBase::State::RUN)
@@ -712,13 +904,18 @@ void Gui::drawStartButton(DataHandlerBase* activeDataHandler)
 			runLabel = "采样中";
 	}
 	else
-		runLabel = viewerStateMap.at(state);
-	if (!activeDataHandler->getLastReaderError().empty())
-		runLabel += " " + activeDataHandler->getLastReaderError();
+		runLabel = "已停止";
+	const bool useWhiteText = GuiHelper::lightTheme && (state == DataHandlerBase::State::RUN || !readerError.empty());
+	if (useWhiteText)
+		ImGui::PushStyleColor(ImGuiCol_Text, GuiHelper::white);
 	GuiHelper::pushBoldFont();
-	const bool startClicked = ImGui::Button(runLabel.c_str(), ImVec2(mainWidth, bigButtonH)) ||
-		(ImGui::IsKeyPressed(ImGuiKey_Space, false) && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup));
+	const bool startClicked = ImGui::Button((runLabel + "###acquisitionToggle").c_str(), ImVec2(mainWidth, bigButtonH)) ||
+		(ImGui::IsKeyPressed(ImGuiKey_Space, false) && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup));
 	GuiHelper::popBoldFont();
+	if (useWhiteText)
+		ImGui::PopStyleColor();
+	if (ImGui::IsItemHovered())
+		ImGui::SetTooltip("%s", readerError.empty() ? (state == DataHandlerBase::State::RUN ? "停止采集（空格）" : "开始采集（空格）") : readerError.c_str());
 	if (startClicked)
 	{
 		if (state == DataHandlerBase::State::STOP)
@@ -757,20 +954,18 @@ void Gui::drawAcqusitionSettingsWindow()
 	if (showAcqusitionSettingsWindow)
 		ImGui::OpenPopup("采集设置");
 
-	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	ImGui::SetNextWindowSize(ImVec2(920 * GuiHelper::contentScale, 820 * GuiHelper::contentScale));
-	if (ImGui::BeginPopupModal("采集设置", &showAcqusitionSettingsWindow, 0))
+	static bool wasAcqOpen = false;
+	if (showAcqusitionSettingsWindow && !wasAcqOpen)
+		acqScanRequested_ = true;
+	wasAcqOpen = showAcqusitionSettingsWindow;
+
+	if (GuiHelper::beginSettingsDialog("采集设置", &showAcqusitionSettingsWindow, 710))
 	{
 		const float buttonHeight = ImGui::GetFrameHeight();
-		const float scrollHeight = ImGui::GetContentRegionAvail().y - buttonHeight - ImGui::GetStyle().ItemSpacing.y * 2.0f;
-		if (ImGui::BeginChild("##acquisitionScroll", ImVec2(-FLT_MIN, scrollHeight), false))
-		{
-			acqusitionSettingsViewer();
-			acqusitionErrorPopup.handle();
-		}
-		ImGui::EndChild();
+		acqusitionSettingsViewer();
+		acqusitionErrorPopup.handle();
 
-		ImGui::SetCursorPos(ImVec2(ImGui::GetStyle().WindowPadding.x, ImGui::GetWindowSize().y - buttonHeight - ImGui::GetStyle().WindowPadding.y));
+		ImGui::Separator();
 		if (ImGui::Button("完成", ImVec2(ImGui::GetContentRegionAvail().x, buttonHeight)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
 		{
 			showAcqusitionSettingsWindow = false;
@@ -852,8 +1047,18 @@ bool Gui::saveProjectAs()
 	std::string path = fileHandler->saveFile(std::pair<std::string, std::string>("项目文件", "cfg"));
 	if (path != "")
 	{
+		std::string elf = projectElfPath;
+		if (!elf.empty() && std::filesystem::path(elf).is_relative())
+		{
+			const auto absolute = convertProjectPathToAbsolute(elf);
+			std::error_code ec;
+			auto relative = std::filesystem::relative(absolute, std::filesystem::path(path).parent_path(), ec);
+			elf = ec || relative.empty() ? absolute : relative.string();
+		}
+		if (!configHandler->saveConfigFile(elf, path))
+			return false;
+		projectElfPath = elf;
 		projectConfigPath = path;
-		configHandler->saveConfigFile(projectElfPath, projectConfigPath);
 		logger->info("Project config path: {}", projectConfigPath);
 		lastAutoSave_ = std::chrono::steady_clock::now();
 		refreshMcpProjectInfo();
@@ -906,7 +1111,10 @@ bool Gui::openElfFile()
 
 	if (path != "")
 	{
-		std::filesystem::path relPath = std::filesystem::relative(path, std::filesystem::path(projectConfigPath).parent_path());
+		std::error_code ec;
+		std::filesystem::path relPath;
+		if (!projectConfigPath.empty())
+			relPath = std::filesystem::relative(path, std::filesystem::path(projectConfigPath).parent_path(), ec);
 		if (relPath != "")
 			projectElfPath = relPath.string();
 		else

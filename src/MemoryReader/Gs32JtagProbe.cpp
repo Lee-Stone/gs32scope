@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <string_view>
+#include "nlohmann/json.hpp"
 #include <windows.h>
 
 #include "gs32link.h"
@@ -16,8 +18,11 @@ using FnRead = int (*)(gs32_handle_t, const gs32_mem_region_t*, uint32_t, uint8_
 using FnWrite = int (*)(gs32_handle_t, const gs32_mem_region_t*, uint32_t, const uint8_t*, uint32_t, uint32_t);
 using FnLastError = const char* (*)(gs32_handle_t);
 
+using FnListJtagDevices = int (*)(char*, uint32_t);
+
 struct Api
 {
+	FnListJtagDevices listJtagDevices = nullptr;
 	HMODULE mod = nullptr;
 	FnOpen open = nullptr;
 	FnClose close = nullptr;
@@ -79,6 +84,7 @@ bool Gs32JtagProbe::loadLibrary()
 		setError("无法加载 gs32link_gslink.dll");
 		return false;
 	}
+	a.listJtagDevices = reinterpret_cast<FnListJtagDevices>(GetProcAddress(a.mod, "gs32_list_jtag_devices"));
 	a.open = reinterpret_cast<FnOpen>(GetProcAddress(a.mod, "gs32_open"));
 	a.close = reinterpret_cast<FnClose>(GetProcAddress(a.mod, "gs32_close"));
 	a.read = reinterpret_cast<FnRead>(GetProcAddress(a.mod, "gs32_read"));
@@ -102,6 +108,7 @@ void Gs32JtagProbe::unloadLibrary()
 		FreeLibrary(a.mod);
 		a.mod = nullptr;
 		a.open = nullptr;
+		a.listJtagDevices = nullptr;
 		a.close = nullptr;
 		a.read = nullptr;
 		a.write = nullptr;
@@ -131,7 +138,15 @@ bool Gs32JtagProbe::startAcqusition(const DebugProbeSettings& probeSettings,
 	cfg.device = "riscv32";
 	cfg.interface = "jtag";
 	cfg.speed_khz = probeSettings.speedkHz ? probeSettings.speedkHz : 4000;
-	cfg.extra = nullptr;
+	const auto& deviceId = probeSettings.serialNumber;
+	const bool explicitDevice = deviceId.starts_with("d2xx-") || deviceId.starts_with("usb-serial:");
+	if (explicitDevice && !a.listJtagDevices)
+	{
+		setError("当前驱动无法按编号连接 JTAG 调试器");
+		return false;
+	}
+	const std::string extra = explicitDevice ? nlohmann::json{{"port", deviceId}}.dump() : "";
+	cfg.extra = extra.empty() ? nullptr : extra.c_str();
 
 	gs32_handle_t h = nullptr;
 	const int rc = a.open(&cfg, &h);
@@ -285,6 +300,41 @@ std::string Gs32JtagProbe::getLastErrorMsg() const
 std::vector<std::string> Gs32JtagProbe::getConnectedDevices()
 {
 	if (!loadLibrary())
-		return {"未找到 JTAG 调试器"};
-	return {"GS32-Link JTAG"};
+		return {};
+	Api& a = api();
+	if (a.listJtagDevices)
+	{
+		std::vector<char> buffer(4096);
+		int bytes = a.listJtagDevices(buffer.data(), static_cast<uint32_t>(buffer.size()));
+		if (bytes > static_cast<int>(buffer.size()))
+		{
+			buffer.resize(bytes);
+			bytes = a.listJtagDevices(buffer.data(), static_cast<uint32_t>(buffer.size()));
+		}
+		std::vector<std::string> ids;
+		if (bytes <= 0 || bytes > static_cast<int>(buffer.size()))
+			return ids;
+		std::string_view list(buffer.data(), bytes - 1);
+		for (size_t end; (end = list.find('\0')) != std::string_view::npos; list.remove_prefix(end + 1))
+			if (end != 0)
+				ids.emplace_back(list.substr(0, end));
+		return ids;
+	}
+	if (valid_.load())
+		return {"auto"};
+
+	gs32_config_t cfg{};
+	cfg.backend = "gslink";
+	cfg.device = "riscv32";
+	cfg.interface = "jtag";
+	cfg.speed_khz = 4000;
+	cfg.extra = nullptr;
+	gs32_handle_t h = nullptr;
+	const int rc = a.open(&cfg, &h);
+	if (rc == GS32_OK && h)
+	{
+		a.close(h);
+		return {"auto"};
+	}
+	return {};
 }

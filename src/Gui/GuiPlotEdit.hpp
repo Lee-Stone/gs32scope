@@ -1,247 +1,271 @@
 #ifndef _GUI_PLOTEDIT_HPP
 #define _GUI_PLOTEDIT_HPP
 
+#include <algorithm>
+#include <utility>
+
 #include "GuiHelper.hpp"
 #include "GuiSelectVariable.hpp"
-#include "Plot.hpp"
 #include "PlotGroupHandler.hpp"
-#include "Popup.hpp"
+#include "PlotHandler.hpp"
 #include "imgui.h"
 
 class PlotEditWindow
 {
    public:
-	PlotEditWindow(PlotHandler* plotHandler, PlotGroupHandler* plotGroupHandler, VariableHandler* variableHandler) : plotHandler(plotHandler), plotGroupHandler(plotGroupHandler), variableHandler(variableHandler)
+	PlotEditWindow(PlotHandler* plotHandler, PlotGroupHandler* plotGroupHandler, VariableHandler* variableHandler)
+		: plotHandler(plotHandler), plotGroupHandler(plotGroupHandler), variableHandler(variableHandler), variablePicker(variableHandler, &selection, 1)
 	{
-		selectVariableWindow = std::make_unique<SelectVariableWindow>(variableHandler, &selection, 1);
+	}
+
+	void openNew(const std::shared_ptr<PlotGroup>& group, Plot::Type type)
+	{
+		editedPlot.reset();
+		targetGroup = group;
+		draft = {};
+		draft.type = type;
+		draft.name = automaticName = plotHandler->nextPlotName(type);
+		open();
+	}
+
+	void openEdit(std::shared_ptr<Plot> plot)
+	{
+		editedPlot = plot;
+		targetGroup.reset();
+		automaticName.clear();
+		draft.name = plot->getName();
+		draft.type = plot->getType();
+		draft.samplingRateLimit = plot->samplingRateLimit;
+		draft.highlightEnabled = plot->highlightEnabled;
+		draft.highlightCondition = plot->highlightCondition;
+		draft.highlightThreshold = plot->highlightThreshold;
+		draft.secondaryWriteEnabled = plot->secondaryWriteEnabled;
+		draft.addressColumnEnabled = plot->addressColumnEnabled;
+		draft.connectPoints = plot->connectPoints;
+		draft.xAxisVariable = plot->getXAxisVariable() ? plot->getXAxisVariable()->getName() : "";
+		open();
+	}
+
+	std::shared_ptr<Plot> takeConfirmedPlot()
+	{
+		return std::exchange(confirmedPlot, {});
 	}
 
 	void draw()
 	{
-		if (showPlotEditWindow)
-			ImGui::OpenPopup("编辑图表");
+		if (!visible)
+			return;
 
-		const float scale = GuiHelper::contentScale;
-		ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-		ImGui::SetNextWindowSize(ImVec2(720 * scale, 680 * scale));
-		if (ImGui::BeginPopupModal("编辑图表", &showPlotEditWindow, 0))
+		const char* title = editedPlot ? "编辑组件" : "新建组件";
+		if (focusName)
+			ImGui::OpenPopup(title);
+		if (GuiHelper::beginSettingsDialog(title, &visible, 460))
 		{
-			const float buttonHeight = ImGui::GetFrameHeight();
-			if (ImGui::BeginChild("##plotEditScroll", ImVec2(-FLT_MIN, ImGui::GetContentRegionAvail().y - buttonHeight - ImGui::GetStyle().ItemSpacing.y * 2.0f), false))
+			if (!selection.empty())
 			{
-				drawPlotEditSettings();
+				draft.xAxisVariable = *selection.begin();
+				selection.clear();
+				error = nullptr;
 			}
-			ImGui::EndChild();
+			drawSettings();
 
-			ImGui::SetCursorPos(ImVec2(ImGui::GetStyle().WindowPadding.x, ImGui::GetWindowSize().y - buttonHeight - ImGui::GetStyle().WindowPadding.y));
-			if (ImGui::Button("完成", ImVec2(ImGui::GetContentRegionAvail().x, buttonHeight)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+			if (error)
+				ImGui::TextColored(GuiHelper::errorTextColor(), "%s", error);
+			ImGui::Separator();
+			const bool confirm = ImGui::Button("完成", ImVec2(-FLT_MIN, ImGui::GetFrameHeight()));
+			const bool cancel = ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Escape);
+			if (cancel || (confirm && commit()))
 			{
-				showPlotEditWindow = false;
+				visible = false;
 				ImGui::CloseCurrentPopup();
 			}
 
-			popup.handle();
-			selectVariableWindow->draw();
+			variablePicker.draw();
 			ImGui::EndPopup();
 		}
-	}
-
-	void setPlotToEdit(std::shared_ptr<Plot> plot)
-	{
-		editedPlot = plot;
-	}
-
-	void setShowPlotEditWindowState(bool state)
-	{
-		if (showPlotEditWindow != state)
-			stateChanged = true;
-		showPlotEditWindow = state;
-	}
-
-	void drawPlotEditSettings()
-	{
-		if (editedPlot == nullptr)
-			return;
-
-		const float scale = GuiHelper::contentScale;
-		std::string name = editedPlot->getName();
-
-		GuiHelper::sectionHeader("图表");
-		if (GuiHelper::beginForm("##plotForm", 140.0f))
+		if (!visible)
 		{
-			GuiHelper::formRow("名称:");
-			if (stateChanged)
-			{
-				ImGui::SetKeyboardFocusHere(0);
-				stateChanged = false;
-			}
-			ImGui::SetNextItemWidth(320 * scale);
-			ImGui::InputText("##name", &name, ImGuiInputTextFlags_None, NULL, NULL);
-			if (ImGui::IsItemDeactivatedAfterEdit())
-			{
-				if (!name.empty() && !plotHandler->checkIfPlotExists(name))
-				{
-					std::string oldName = editedPlot->getName();
-					plotHandler->renamePlot(oldName, name);
-					plotGroupHandler->renamePlotInAllGroups(oldName, name);
-				}
-				else
-					popup.show("错误", name.empty() ? "名称不能为空！" : "图表已存在！", 1.5f);
-			}
-
-			const char* plotTypes[] = {"曲线", "柱状图", "表格", "XY 图"};
-			int32_t typeCombo = static_cast<int32_t>(editedPlot->getType());
-			GuiHelper::formRow("类型:");
-			ImGui::SetNextItemWidth(180 * scale);
-			if (ImGui::Combo("##combo", &typeCombo, plotTypes, IM_ARRAYSIZE(plotTypes)))
-				editedPlot->setType(static_cast<Plot::Type>(typeCombo));
-
-			if (editedPlot->getType() == Plot::Type::XY)
-			{
-				GuiHelper::formRow("X 轴变量:");
-				std::string selectedVariable = "";
-				if (selection.empty())
-					selectedVariable = editedPlot->getXAxisVariable() ? editedPlot->getXAxisVariable()->getName() : "";
-				else
-					selectedVariable = *selection.begin();
-
-				const float btnW = 78 * scale;
-				const float spacing = ImGui::GetStyle().ItemSpacing.x;
-				ImGui::SetNextItemWidth(std::max(120 * scale, ImGui::GetContentRegionAvail().x - btnW - spacing));
-				ImGui::InputText("##xAxisVar", &selectedVariable, 0, NULL, NULL);
-				if (variableHandler->contains(selectedVariable))
-					editedPlot->setXAxisVariable(variableHandler->getVariable(selectedVariable).get());
-				ImGui::SameLine();
-				if (ImGui::Button("选择…##xAxis", ImVec2(btnW, 0)))
-					selectVariableWindow->setShowState(true);
-				if (!selectedVariable.empty() && !variableHandler->contains(selectedVariable))
-					ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "未找到变量");
-
-				GuiHelper::formRow("连接数据点:");
-				ImGui::Checkbox("##connectPoints", &editedPlot->connectPoints);
-				ImGui::SameLine();
-				ImGui::TextDisabled("取消勾选则只绘制散点");
-			}
-
-			endFormSafely();
-		}
-
-		if (editedPlot->getType() == Plot::Type::TABLE)
-		{
-			GuiHelper::sectionHeader("表格选项");
-			if (GuiHelper::beginForm("##plotTableForm", 140.0f))
-			{
-				GuiHelper::formRow("备用写入列:");
-				ImGui::Checkbox("##secondaryWriteEnabled", &editedPlot->secondaryWriteEnabled);
-				ImGui::SameLine();
-				ImGui::HelpMarker("显示第二列写入输入框，便于在两个值之间快速切换，例如调参时使用。");
-
-				GuiHelper::formRow("显示地址列:");
-				ImGui::Checkbox("##addressColumnEnabled", &editedPlot->addressColumnEnabled);
-				ImGui::SameLine();
-				ImGui::HelpMarker("在表格中显示变量地址列。");
-
-				GuiHelper::endForm();
-			}
-		}
-
-		GuiHelper::sectionHeader("刷新与高亮");
-		if (GuiHelper::beginForm("##plotRefreshForm", 140.0f))
-		{
-			GuiHelper::formRow("采样率限制:");
-			const char* rateLimits[] = {"最大", "1 Hz", "10 Hz", "100 Hz", "1 kHz"};
-			const uint32_t rateValues[] = {0, 1, 10, 100, 1000};
-			int rateIndex = 0;
-			for (int i = 0; i < IM_ARRAYSIZE(rateValues); i++)
-				if (editedPlot->samplingRateLimit == rateValues[i])
-					rateIndex = i;
-			ImGui::SetNextItemWidth(160 * scale);
-			if (ImGui::Combo("##samplingRateLimit", &rateIndex, rateLimits, IM_ARRAYSIZE(rateLimits)))
-				editedPlot->samplingRateLimit = rateValues[rateIndex];
-			ImGui::SameLine();
-			ImGui::HelpMarker("限制该图表变量的采样率（与最大采样率同步）。非“最大”采样的变量不会写入日志。");
-
-			if (editedPlot->getType() == Plot::Type::TABLE)
-			{
-				GuiHelper::formRow("条件高亮:");
-				ImGui::Checkbox("##highlightEnabled", &editedPlot->highlightEnabled);
-				ImGui::SameLine();
-				ImGui::TextDisabled("读取值满足条件时高亮为红色");
-
-				ImGui::BeginDisabled(!editedPlot->highlightEnabled);
-				const char* conditions[] = {"大于", "小于", "等于", "不等于", "大于等于", "小于等于"};
-				int conditionIndex = static_cast<int>(editedPlot->highlightCondition);
-				GuiHelper::formRow("条件:");
-				ImGui::SetNextItemWidth(160 * scale);
-				if (ImGui::Combo("##highlightCondition", &conditionIndex, conditions, IM_ARRAYSIZE(conditions)))
-					editedPlot->highlightCondition = static_cast<Plot::HighlightCondition>(conditionIndex);
-
-				GuiHelper::formRow("阈值:");
-				ImGui::SetNextItemWidth(160 * scale);
-				ImGui::InputDouble("##highlightThreshold", &editedPlot->highlightThreshold, 0.0, 0.0, "%.6g");
-				ImGui::EndDisabled();
-			}
-			GuiHelper::endForm();
-		}
-
-		GuiHelper::sectionHeader("坐标轴与游标");
-		if (GuiHelper::beginForm("##plotAxisForm", 140.0f))
-		{
-			GuiHelper::formRow("X 轴自动跟随:");
-			ImGui::Checkbox("##xAutoFollow", &editedPlot->xAutoFollow);
-			ImGui::SameLine();
-			ImGui::TextDisabled("取消后可在采样中自由缩放/平移");
-
-			GuiHelper::formRow("显示 X 轴标签:");
-			ImGui::Checkbox("##xShowLabel", &editedPlot->xShowLabel);
-
-			GuiHelper::formRow("Y 轴自动适应:");
-			ImGui::Checkbox("##yAutoFit", &editedPlot->yAutoFit);
-
-			GuiHelper::formRow("手动 Y 范围:");
-			ImGui::Checkbox("##yManualLimits", &editedPlot->yManualLimits);
-
-			ImGui::BeginDisabled(!editedPlot->yManualLimits);
-			GuiHelper::formRow("Y 最小值:");
-			ImGui::SetNextItemWidth(160 * scale);
-			ImGui::InputDouble("##yMin", &editedPlot->yManualMin, 0.0, 0.0, "%.6g");
-			GuiHelper::formRow("Y 最大值:");
-			ImGui::SetNextItemWidth(160 * scale);
-			ImGui::InputDouble("##yMax", &editedPlot->yManualMax, 0.0, 0.0, "%.6g");
-			ImGui::EndDisabled();
-
-			GuiHelper::formRow("游标模式:");
-			const char* cursorModes[] = {"X 游标", "Y 游标", "X + Y 游标"};
-			int cursorMode = static_cast<int>(editedPlot->cursorMode);
-			ImGui::SetNextItemWidth(160 * scale);
-			if (ImGui::Combo("##cursorMode", &cursorMode, cursorModes, IM_ARRAYSIZE(cursorModes)))
-				editedPlot->cursorMode = static_cast<Plot::CursorMode>(cursorMode);
-
-			GuiHelper::formRow("吸附采样点:");
-			ImGui::Checkbox("##snapToSample", &editedPlot->snapToSample);
-			ImGui::SameLine();
-			ImGui::TextDisabled("X 游标只落在采样时间点上");
-
-			GuiHelper::endForm();
+			editedPlot.reset();
+			targetGroup.reset();
 		}
 	}
 
    private:
-	void endFormSafely() { GuiHelper::endForm(); }
+	struct Settings
+	{
+		std::string name;
+		Plot::Type type = Plot::Type::CURVE;
+		uint32_t samplingRateLimit = 0;
+		bool highlightEnabled = false;
+		Plot::HighlightCondition highlightCondition = Plot::HighlightCondition::ABOVE;
+		double highlightThreshold = 0.0;
+		bool secondaryWriteEnabled = false;
+		bool addressColumnEnabled = false;
+		bool connectPoints = true;
+		std::string xAxisVariable;
+	};
 
-	bool showPlotEditWindow = false;
-	bool stateChanged = false;
+	void open()
+	{
+		selection.clear();
+		variablePicker.setShowState(false);
+		error = nullptr;
+		visible = focusName = true;
+	}
 
-	std::shared_ptr<Plot> editedPlot = nullptr;
+	bool commit()
+	{
+		auto group = targetGroup.lock();
+		auto plot = editedPlot;
+		const std::string oldName = plot ? plot->getName() : "";
+		if (plot && (!plotHandler->checkIfPlotExists(oldName) || plotHandler->getPlot(oldName) != plot))
+			error = "组件已被删除";
+		else if (!plot && (!group || !plotGroupHandler->checkIfGroupExists(group->getName()) ||
+						   plotGroupHandler->getGroup(group->getName()) != group))
+			error = "采样组已被删除";
+		else if (draft.name.empty())
+			error = "名称不能为空";
+		else if (draft.name != oldName && plotHandler->checkIfPlotExists(draft.name))
+			error = "组件名称已存在";
+		else if (draft.type == Plot::Type::XY && !draft.xAxisVariable.empty() && !variableHandler->contains(draft.xAxisVariable))
+			error = "未找到 X 轴变量";
+		else
+			error = nullptr;
+		if (error)
+			return false;
+
+		if (!plot)
+			plot = plotHandler->addPlot(draft.name);
+		else if (draft.name != oldName)
+		{
+			plotHandler->renamePlot(oldName, draft.name);
+			plotGroupHandler->renamePlotInAllGroups(oldName, draft.name);
+		}
+
+		plot->setType(draft.type);
+		plot->samplingRateLimit = draft.samplingRateLimit;
+		plot->highlightEnabled = draft.highlightEnabled;
+		plot->highlightCondition = draft.highlightCondition;
+		plot->highlightThreshold = draft.highlightThreshold;
+		plot->secondaryWriteEnabled = draft.secondaryWriteEnabled;
+		plot->addressColumnEnabled = draft.addressColumnEnabled;
+		plot->connectPoints = draft.connectPoints;
+		if (draft.type == Plot::Type::XY)
+			plot->setXAxisVariable(draft.xAxisVariable.empty() ? nullptr : variableHandler->getVariable(draft.xAxisVariable).get());
+
+		if (group)
+		{
+			group->addPlot(plot);
+			plotGroupHandler->setActiveGroup(group->getName());
+		}
+		confirmedPlot = plot;
+		return true;
+	}
+
+	void drawSettings()
+	{
+		if (!GuiHelper::beginForm("##plotForm", 137))
+			return;
+
+		const float controlWidth = -GuiHelper::formHintWidth();
+		GuiHelper::formRow("名称:");
+		if (focusName)
+		{
+			ImGui::SetKeyboardFocusHere();
+			focusName = false;
+		}
+		ImGui::SetNextItemWidth(controlWidth);
+		if (ImGui::InputText("##name", &draft.name, ImGuiInputTextFlags_AutoSelectAll, nullptr, nullptr))
+			error = nullptr;
+
+		GuiHelper::formRow("类型:");
+		ImGui::SetNextItemWidth(controlWidth);
+		if (ImGui::BeginCombo("##type", Plot::typeLabel(draft.type)))
+		{
+			for (const auto type : Plot::types)
+			{
+				const bool selected = type == draft.type;
+				if (ImGui::Selectable(Plot::typeLabel(type), selected) && !selected)
+				{
+					draft.type = type;
+					if (!editedPlot && draft.name == automaticName)
+						draft.name = automaticName = plotHandler->nextPlotName(type);
+					error = nullptr;
+				}
+				if (selected)
+					ImGui::SetItemDefaultFocus();
+			}
+			ImGui::EndCombo();
+		}
+
+		GuiHelper::formRow("采样率限制:");
+		const char* rateLimits[] = {"最大", "1 Hz", "10 Hz", "100 Hz", "1 kHz"};
+		const uint32_t rateValues[] = {0, 1, 10, 100, 1000};
+		int rateIndex = 0;
+		for (int i = 0; i < IM_ARRAYSIZE(rateValues); ++i)
+			if (draft.samplingRateLimit == rateValues[i])
+				rateIndex = i;
+		ImGui::SetNextItemWidth(controlWidth);
+		if (ImGui::Combo("##samplingRateLimit", &rateIndex, rateLimits, IM_ARRAYSIZE(rateLimits)))
+			draft.samplingRateLimit = rateValues[rateIndex];
+		ImGui::SameLine();
+		ImGui::HelpMarker("限制该组件变量的采样率（与最大采样率同步）。非“最大”采样的变量不会写入日志。");
+
+		if (draft.type == Plot::Type::TABLE)
+		{
+			GuiHelper::formRow("条件高亮:");
+			ImGui::Checkbox("##highlightEnabled", &draft.highlightEnabled);
+
+			ImGui::BeginDisabled(!draft.highlightEnabled);
+			const char* conditions[] = {"大于", "小于", "等于", "不等于", "大于等于", "小于等于"};
+			int condition = static_cast<int>(draft.highlightCondition);
+			GuiHelper::formRow("条件:");
+			ImGui::SetNextItemWidth(controlWidth);
+			if (ImGui::Combo("##highlightCondition", &condition, conditions, IM_ARRAYSIZE(conditions)))
+				draft.highlightCondition = static_cast<Plot::HighlightCondition>(condition);
+
+			GuiHelper::formRow("阈值:");
+			ImGui::SetNextItemWidth(controlWidth);
+			ImGui::InputDouble("##highlightThreshold", &draft.highlightThreshold, 0.0, 0.0, "%.6g");
+			ImGui::EndDisabled();
+
+			GuiHelper::formRow("备用写入列:");
+			ImGui::Checkbox("##secondaryWrite", &draft.secondaryWriteEnabled);
+			GuiHelper::formRow("显示地址列:");
+			ImGui::Checkbox("##addressColumn", &draft.addressColumnEnabled);
+		}
+		else if (draft.type == Plot::Type::XY)
+		{
+			GuiHelper::formRow("X 轴变量:");
+			const float buttonWidth = 60.0f * GuiHelper::contentScale;
+			const float spacing = ImGui::GetStyle().ItemSpacing.x;
+			ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonWidth - spacing + controlWidth));
+			if (ImGui::InputText("##xAxisVar", &draft.xAxisVariable, 0, nullptr, nullptr))
+				error = nullptr;
+			ImGui::SameLine();
+			if (ImGui::Button("选择##xAxis", ImVec2(buttonWidth, 0)))
+				variablePicker.setShowState(true);
+
+			GuiHelper::formRow("连接数据点:");
+			ImGui::Checkbox("##connectPoints", &draft.connectPoints);
+		}
+		GuiHelper::endForm();
+	}
 
 	PlotHandler* plotHandler;
 	PlotGroupHandler* plotGroupHandler;
 	VariableHandler* variableHandler;
 
-	Popup popup;
+	Settings draft;
+	std::string automaticName;
+	std::shared_ptr<Plot> editedPlot, confirmedPlot;
+	std::weak_ptr<PlotGroup> targetGroup;
+	const char* error = nullptr;
+	bool visible = false;
+	bool focusName = false;
 
 	std::set<std::string> selection;
-	std::unique_ptr<SelectVariableWindow> selectVariableWindow;
+	SelectVariableWindow variablePicker;
 };
 
 #endif

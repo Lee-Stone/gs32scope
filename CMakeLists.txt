@@ -50,7 +50,8 @@ set(IMGUI_SOURCES
     third_party/imgui/imgui_tables.cpp
     third_party/imgui/imgui_widgets.cpp
     third_party/imgui/backends/imgui_impl_glfw.cpp
-    third_party/imgui/backends/imgui_impl_opengl3.cpp)
+    third_party/imgui/backends/imgui_impl_opengl3.cpp
+    third_party/imgui/backends/imgui_impl_opengl2.cpp)
 
 set(IMPLOT_SOURCES
     third_party/implot/implot.cpp

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "GuiHelper.hpp"
-#include "GuiStatisticsWindow.hpp"
 #include "Plot.hpp"
 #include "Statistics.hpp"
 
@@ -11,11 +10,24 @@ class StatisticsWindow
 	void drawAnalog(std::shared_ptr<Plot> plt)
 	{
 		std::vector<std::string> serNames{"关闭"};
-		for (auto& [name, ser] : plt->getSeriesMap())
-			serNames.push_back(name);
+		if (plt->getType() == Plot::Type::CURVE && plt->getXAxisSeries()->getSize() > 0)
+			for (const auto& [name, ser] : plt->getSeriesMap())
+				if (ser->visible && ser->buffer->getSize() > 0)
+					serNames.push_back(name);
 
-		ImGui::SetNextItemWidth(-FLT_MIN);
-		ImGui::Combo("##stats", &plt->statisticsSeries, serNames);
+		if (plt->statisticsSeries < 0 || plt->statisticsSeries >= static_cast<int>(serNames.size()))
+			plt->statisticsSeries = 0;
+		bool enabled = plt->statisticsSeries != 0;
+		ImGui::BeginDisabled(serNames.size() == 1);
+		if (ImGui::Checkbox("##enableStats", &enabled))
+			plt->statisticsSeries = enabled && serNames.size() > 1 ? 1 : 0;
+		ImGui::EndDisabled();
+		if (plt->statisticsSeries != 0)
+		{
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(-FLT_MIN);
+			ImGui::Combo("##stats", &plt->statisticsSeries, serNames);
+		}
 
 		if (plt->statisticsSeries != 0)
 		{
@@ -65,8 +77,17 @@ class StatisticsWindow
 		for (auto& [name, ser] : plt->getSeriesMap())
 			serNames.push_back(name);
 
-		ImGui::SetNextItemWidth(-FLT_MIN);
-		ImGui::Combo("##stats", &plt->statisticsSeries, serNames);
+		if (plt->statisticsSeries < 0 || plt->statisticsSeries >= static_cast<int>(serNames.size()))
+			plt->statisticsSeries = 0;
+		bool enabled = plt->statisticsSeries != 0;
+		if (ImGui::Checkbox("##enableStats", &enabled))
+			plt->statisticsSeries = enabled && serNames.size() > 1 ? 1 : 0;
+		if (plt->statisticsSeries != 0)
+		{
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(-FLT_MIN);
+			ImGui::Combo("##stats", &plt->statisticsSeries, serNames);
+		}
 
 		if (plt->statisticsSeries != 0)
 		{

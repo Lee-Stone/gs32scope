@@ -1,6 +1,60 @@
 #include "Gui.hpp"
 
 #include <algorithm>
+#include <filesystem>
+
+namespace
+{
+std::string jtagDeviceLabel(size_t index)
+{
+	return "GS32-LINK[" + std::to_string(index + 1) + "]";
+}
+}
+
+void Gui::scanJtagDevices(IDebugProbe::DebugProbeSettings& settings)
+{
+	devicesList = debugProbeDevice->getConnectedDevices();
+	if (!devicesList.empty() && (settings.serialNumber.empty() || settings.serialNumber == "GS32-LINK"))
+		settings.serialNumber = devicesList.front();
+}
+
+bool Gui::drawJtagDeviceSelector(const char* id, IDebugProbe::DebugProbeSettings& settings)
+{
+	const auto current = std::find(devicesList.begin(), devicesList.end(), settings.serialNumber);
+	const auto label = current != devicesList.end() ?
+		jtagDeviceLabel(static_cast<size_t>(current - devicesList.begin())) :
+		(devicesList.empty() ? "未找到调试器" : "请选择调试器");
+	const bool unavailable = devicesList.empty();
+	if (unavailable)
+	{
+		ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+		ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(218, 55, 61, 255));
+	}
+	bool changed = false;
+	if (ImGui::BeginCombo(id, label.c_str()))
+	{
+		for (size_t i = 0; i < devicesList.size(); ++i)
+		{
+			const bool selected = devicesList[i] == settings.serialNumber;
+			if (ImGui::Selectable(jtagDeviceLabel(i).c_str(), selected))
+			{
+				settings.serialNumber = devicesList[i];
+				changed = true;
+			}
+			if (selected)
+				ImGui::SetItemDefaultFocus();
+		}
+		if (unavailable)
+			ImGui::TextDisabled("未找到调试器");
+		ImGui::EndCombo();
+	}
+	if (unavailable)
+	{
+		ImGui::PopStyleColor();
+		ImGui::PopStyleVar();
+	}
+	return changed;
+}
 
 void Gui::acqusitionSettingsViewer()
 {
@@ -10,8 +64,21 @@ void Gui::acqusitionSettingsViewer()
 	probeSettings.mode = IDebugProbe::Mode::NORMAL;
 
 	const float scale = GuiHelper::contentScale;
-	const float controlW = 190.0f * scale;
 	const float labelW = 190.0f;
+	const float spacing = ImGui::GetStyle().ItemSpacing.x;
+	const float helpW = GuiHelper::formHintWidth();
+	if (acqScanRequested_)
+	{
+		acqScanRequested_ = false;
+		scanJtagDevices(probeSettings);
+	}
+
+	auto rowInputWidth = [&](float reserve = 0.0f)
+	{
+		const float avail = ImGui::GetContentRegionAvail().x;
+		return std::max(1.0f, avail - reserve);
+	};
+
 	ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(8.0f * scale, 2.0f * scale));
 
 	GuiHelper::sectionHeader("常规");
@@ -19,34 +86,55 @@ void Gui::acqusitionSettingsViewer()
 	{
 		GuiHelper::formRow("*.elf 文件:");
 		{
-			const float browseW = 84.0f * scale;
-			const float spacing = ImGui::GetStyle().ItemSpacing.x;
-			ImGui::SetNextItemWidth(std::max(120.0f * scale, ImGui::GetContentRegionAvail().x - browseW - spacing));
-			ImGui::InputText("##elfPath", &projectElfPath, 0, NULL, NULL);
+			const float browseW = 40.0f * scale;
+			ImGui::SetNextItemWidth(rowInputWidth(browseW + spacing));
+			if (ImGui::InputText("##elfPath", &projectElfPath, 0, NULL, NULL))
+				refreshMcpProjectInfo();
+			std::error_code ec;
+			if (!std::filesystem::is_regular_file(convertProjectPathToAbsolute(projectElfPath), ec))
+				ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), IM_COL32(218, 55, 61, 255), 4.0f);
 			ImGui::SameLine();
-			if (ImGui::Button("浏览…##elf", ImVec2(browseW, 0)))
+			if (ImGui::Button("…##elf", ImVec2(browseW, 0)))
 				openElfFile();
 		}
+
+		GuiHelper::formRow("使用相对 ELF 路径:");
+		bool relative = !projectElfPath.empty() && std::filesystem::path(projectElfPath).is_relative();
+		ImGui::BeginDisabled(projectConfigPath.empty() || projectElfPath.empty());
+		if (ImGui::Checkbox("##relativeElf", &relative))
+		{
+			const auto absolute = convertProjectPathToAbsolute(projectElfPath);
+			std::error_code ec;
+			auto path = relative ? std::filesystem::relative(absolute, std::filesystem::path(projectConfigPath).parent_path(), ec)
+								 : std::filesystem::path(absolute);
+			if (!ec && !path.empty())
+				projectElfPath = path.string();
+			else
+				setStatusMessage("无法转换相对路径，请检查工程和 ELF 所在磁盘。");
+		}
+		ImGui::EndDisabled();
+		ImGui::SameLine();
+		ImGui::HelpMarker("保存工程并选择 ELF 后可切换。相对路径以工程文件所在目录为准。");
 
 		GuiHelper::formRow("ELF 变化时刷新变量:");
 		ImGui::Checkbox("##refresh", &settings.refreshAddressesOnElfChange);
 		ImGui::SameLine();
-		ImGui::TextDisabled("自动更新变量地址");
+		ImGui::HelpMarker("ELF 文件更新后自动重新读取变量地址。");
 
 		GuiHelper::formRow("ELF 变化时停止采样:");
 		ImGui::Checkbox("##stop", &settings.stopAcqusitionOnElfChange);
 		ImGui::SameLine();
-		ImGui::TextDisabled("重新编译后自动停止");
+		ImGui::HelpMarker("检测到 ELF 文件更新时自动停止采样。");
 
 		GuiHelper::formRow("采样率 [Hz]:");
-		ImGui::SetNextItemWidth(controlW);
+		ImGui::SetNextItemWidth(rowInputWidth(helpW));
 		ImGui::InputScalar("##sample", ImGuiDataType_U32, &settings.sampleFrequencyHz, NULL, NULL, "%u");
 		ImGui::SameLine();
-		ImGui::HelpMarker("最大采样频率，实际能否达到取决于 JTAG 调试器与目标。");
+		ImGui::HelpMarker("最大采样频率。实际采样率取决于调试器硬件。");
 		settings.sampleFrequencyHz = std::clamp(settings.sampleFrequencyHz, ViewerDataHandler::minSamplinFrequencyHz, ViewerDataHandler::maxSamplinFrequencyHz);
 
 		GuiHelper::formRow("视口宽度 [ms]:");
-		ImGui::SetNextItemWidth(controlW);
+		ImGui::SetNextItemWidth(rowInputWidth(helpW));
 		ImGui::InputScalar("##viewportWidthMs", ImGuiDataType_U32, &settings.viewportWidthMs, NULL, NULL, "%u");
 		ImGui::SameLine();
 		ImGui::HelpMarker("采样过程中显示的时间窗口宽度（毫秒），也用作触发窗口宽度。");
@@ -59,55 +147,32 @@ void Gui::acqusitionSettingsViewer()
 	if (GuiHelper::beginForm("##acqProbeForm", labelW))
 	{
 		GuiHelper::formRow("调试器:");
-		const char* debugProbes[] = {"\uf07b  JTAG"};
+		const char* debugProbes[] = {"JTAG"};
 		int32_t debugProbe = 0;
 		ImGui::SetNextItemWidth(-FLT_MIN);
 		if (ImGui::Combo("##debugProbe", &debugProbe, debugProbes, IM_ARRAYSIZE(debugProbes)))
 			probeSettings.debugProbe = debugProbe;
 
-		GuiHelper::formRow("设备:");
-		static int SNptr = 0;
-		if (devicesList.empty() || devicesList.front() == noDevices)
+		GuiHelper::formRow("已连接设备:");
 		{
-			devicesList = debugProbeDevice->getConnectedDevices();
-			if (devicesList.empty())
-				devicesList.push_back(noDevices);
-			SNptr = 0;
-		}
-		if (SNptr >= static_cast<int>(devicesList.size()))
-			SNptr = 0;
-		{
-			const float refreshW = 84.0f * scale;
-			const float spacing = ImGui::GetStyle().ItemSpacing.x;
-			ImGui::SetNextItemWidth(std::max(140.0f * scale, ImGui::GetContentRegionAvail().x - refreshW - spacing));
-			if (ImGui::Combo("##debugProbeSN", &SNptr, devicesList))
-			{
-				if (devicesList.front() != noDevices)
-					probeSettings.serialNumber = devicesList[SNptr];
-			}
+			const float scanW = ImGui::GetFrameHeight();
+			ImGui::SetNextItemWidth(rowInputWidth(scanW + spacing));
+			drawJtagDeviceSelector("##debugProbeSN", probeSettings);
 			ImGui::SameLine();
-			if (ImGui::Button("刷新##probeRefresh", ImVec2(refreshW, 0)))
-			{
-				devicesList = debugProbeDevice->getConnectedDevices();
-				if (devicesList.empty())
-					devicesList.push_back(noDevices);
-				if (devicesList.front() != noDevices)
-					probeSettings.serialNumber = devicesList[0];
-				SNptr = 0;
-			}
+			if (GuiHelper::iconButton("##scanProbe", 0xf021))
+				scanJtagDevices(probeSettings);
+			if (ImGui::IsItemHovered())
+				ImGui::SetTooltip("扫描调试器");
 		}
 
 		GuiHelper::formRow("JTAG 速度 [kHz]:");
-		ImGui::SetNextItemWidth(controlW);
+		ImGui::SetNextItemWidth(rowInputWidth(helpW));
 		ImGui::InputScalar("##speed", ImGuiDataType_U32, &probeSettings.speedkHz, NULL, NULL, "%u");
 		ImGui::SameLine();
-		ImGui::TextDisabled("默认 4000");
+		ImGui::HelpMarker("JTAG 调试时钟频率，默认 4000 kHz。");
 
 		GuiHelper::formRow("目标:");
 		ImGui::TextUnformatted("RISC-V");
-
-		GuiHelper::formRow("采样模式:");
-		ImGui::TextUnformatted("轮询 (SBA)");
 
 		GuiHelper::endForm();
 	}
@@ -118,20 +183,19 @@ void Gui::acqusitionSettingsViewer()
 	GuiHelper::sectionHeader("数据记录");
 	if (GuiHelper::beginForm("##acqLogForm", labelW))
 	{
-		GuiHelper::formRow("记录到文件:");
+		GuiHelper::formRow("记录到 *.csv:");
 		ImGui::Checkbox("##logging", &settings.shouldLog);
 		ImGui::SameLine();
-		ImGui::TextDisabled("每次开始采样重新创建 CSV");
+		ImGui::HelpMarker("把当前所有采样组变量记录到 CSV 文件。");
 
 		GuiHelper::formRow("日志目录:");
 		ImGui::BeginDisabled(!settings.shouldLog);
 		{
-			const float browseW = 84.0f * scale;
-			const float spacing = ImGui::GetStyle().ItemSpacing.x;
-			ImGui::SetNextItemWidth(std::max(120.0f * scale, ImGui::GetContentRegionAvail().x - browseW - spacing));
+			const float browseW = 40.0f * scale;
+			ImGui::SetNextItemWidth(rowInputWidth(browseW + spacing));
 			ImGui::InputText("##logDir", &settings.logFilePath, 0, NULL, NULL);
 			ImGui::SameLine();
-			if (ImGui::Button("浏览…##logDir", ImVec2(browseW, 0)))
+			if (ImGui::Button("…##logDir", ImVec2(browseW, 0)))
 				openLogDirectory(settings.logFilePath);
 		}
 		ImGui::EndDisabled();
@@ -143,12 +207,14 @@ void Gui::acqusitionSettingsViewer()
 	if (GuiHelper::beginForm("##acqAdvancedForm", labelW))
 	{
 		GuiHelper::formRow("GDB 命令:");
-		ImGui::SetNextItemWidth(-FLT_MIN);
+		ImGui::SetNextItemWidth(rowInputWidth(helpW));
 		ImGui::InputText("##gdb", &settings.gdbCommand, 0, NULL, NULL);
+		ImGui::SameLine();
+		ImGui::HelpMarker("用于解析 *.elf 的 GDB 可执行文件。");
 
 		GuiHelper::formRow("MCP 端口:");
 		uint32_t port = mcpPort_;
-		ImGui::SetNextItemWidth(controlW);
+		ImGui::SetNextItemWidth(rowInputWidth(helpW));
 		if (ImGui::InputScalar("##mcpPort", ImGuiDataType_U32, &port, NULL, NULL, "%u"))
 		{
 			mcpPort_ = std::clamp(port, 1u, 65535u);
@@ -157,6 +223,7 @@ void Gui::acqusitionSettingsViewer()
 			{
 				mcpServer->stop();
 				mcpServer->start(mcpPort_);
+				mcpServer->setProjectInfo(projectConfigPath, convertProjectPathToAbsolute(projectElfPath));
 			}
 		}
 		ImGui::SameLine();
@@ -170,4 +237,3 @@ void Gui::acqusitionSettingsViewer()
 	viewerDataHandler->setDebugProbe(debugProbeDevice);
 	ImGui::PopStyleVar();
 }
-

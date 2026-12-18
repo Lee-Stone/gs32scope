@@ -6,6 +6,17 @@
 #include <string>
 #include <utility>
 
+std::string PlotHandler::nextPlotName(Plot::Type type) const
+{
+	const std::string prefix = Plot::typeLabel(type);
+	for (uint32_t index = 1;; ++index)
+	{
+		auto name = prefix + std::to_string(index);
+		if (!checkIfPlotExists(name))
+			return name;
+	}
+}
+
 std::shared_ptr<Plot> PlotHandler::addPlot(const std::string& name)
 {
 	plotsMap[name] = std::make_shared<Plot>(name);

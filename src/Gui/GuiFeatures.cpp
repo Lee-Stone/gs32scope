@@ -129,7 +129,7 @@ void Gui::drawStatusBar()
 		const bool mcpConnected = mcpServer && mcpServer->isAgentConnected();
 		const char* mcpText = "MCP 服务器";
 		const float mcpTextWidth = ImGui::CalcTextSize(mcpText).x;
-		const float dotWidth = ImGui::CalcTextSize("●").x;
+		const float dotWidth = ImGui::GetFontSize() * 0.55f;
 		const float memWidth = ImGui::CalcTextSize(memoryText.c_str()).x;
 		const float spacing = ImGui::GetStyle().ItemSpacing.x * 3.0f;
 		const float rightWidth = memWidth + mcpTextWidth + dotWidth + spacing;
@@ -139,7 +139,9 @@ void Gui::drawStatusBar()
 
 		ImGui::SameLine();
 		const ImVec4 dotColor = mcpRunning ? (mcpConnected ? GuiHelper::green : ImVec4(0.95f, 0.72f, 0.25f, 1.0f)) : GuiHelper::red;
-		ImGui::TextColored(dotColor, "●");
+		const ImVec2 dotPos = ImGui::GetCursorScreenPos();
+		ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(dotPos.x + dotWidth * 0.5f, dotPos.y + ImGui::GetTextLineHeight() * 0.5f), dotWidth * 0.42f, ImGui::GetColorU32(dotColor));
+		ImGui::Dummy(ImVec2(dotWidth, ImGui::GetTextLineHeight()));
 		ImGui::SameLine(0.0f, 4.0f);
 		ImGui::TextUnformatted(mcpText);
 		if (ImGui::IsItemHovered())
@@ -167,7 +169,7 @@ void Gui::drawMainDockSpace()
 	mainDockSpaceId_ = kDockId;
 
 	ImGuiViewport* viewport = ImGui::GetMainViewport();
-	const float margin = 8.0f * GuiHelper::contentScale;
+	const float margin = 6.0f * GuiHelper::contentScale;
 	const ImVec2 hostPos(viewport->WorkPos.x + margin, viewport->WorkPos.y + margin);
 	const ImVec2 hostSize(std::max(120.0f, viewport->WorkSize.x - margin * 2.0f),
 						  std::max(120.0f, viewport->WorkSize.y - margin * 2.0f));
@@ -191,11 +193,13 @@ void Gui::drawMainDockSpace()
 		ImGui::DockBuilderSetNodeSize(kDockId, hostSize);
 		ImGuiID left = 0;
 		ImGuiID right = 0;
-		ImGui::DockBuilderSplitNode(kDockId, ImGuiDir_Left, 0.285f, &left, &right);
+		ImGui::DockBuilderSplitNode(kDockId, ImGuiDir_Left, 0.357f, &left, &right);
 		ImGui::DockBuilderDockWindow("变量查看", left);
 		ImGui::DockBuilderFinish(kDockId);
 	}
+	ImGui::PushStyleColor(ImGuiCol_Separator, GuiHelper::backdropColor());
 	ImGui::DockSpace(kDockId, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_None);
+	ImGui::PopStyleColor();
 	ImGui::End();
 }
 
@@ -205,32 +209,19 @@ void Gui::drawLeftPanel()
 	leftWindowClass.DockNodeFlagsOverrideSet = ImGuiDockNodeFlags_NoTabBar;
 	ImGui::SetNextWindowClass(&leftWindowClass);
 	const float scale = GuiHelper::contentScale;
-	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * scale, 12.0f * scale));
-	if (ImGui::Begin("变量查看", nullptr, ImGuiWindowFlags_NoScrollWithMouse))
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(5.0f * scale, 5.0f * scale));
+	if (ImGui::Begin("变量查看", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar))
 	{
 		drawAcqusitionSettingsWindow();
 		plotEditWindow->draw();
 
+		GuiHelper::drawDockFrame();
 		drawStartButton(viewerDataHandler);
-		ImGui::Spacing();
 
-		static int mainProbeIndex = 0;
-		const char* mainProbes[] = {"\uf07b  GS32-Link JTAG  (RISC-V)"};
-		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * scale, 7.0f * scale));
-		ImGui::SetNextItemWidth(-FLT_MIN);
-		ImGui::Combo("##mainProbeSelector", &mainProbeIndex, mainProbes, IM_ARRAYSIZE(mainProbes));
-		ImGui::PopStyleVar();
-		if (ImGui::IsItemHovered())
-			ImGui::SetTooltip("当前仅支持 GS32-Link JTAG，目标固定为 RISC-V");
-
-		const float gap = 8.0f * scale;
 		const float remaining = ImGui::GetContentRegionAvail().y;
-		float bottomHeight = std::clamp(remaining * 0.40f, 220.0f * scale, remaining * 0.50f);
-		float tableHeight = remaining - bottomHeight - ImGui::GetStyle().ItemSpacing.y;
-		if (tableHeight < 150.0f * scale)
-			tableHeight = std::max(100.0f * scale, remaining * 0.5f);
-
+		const float tableHeight = std::max(3.5f * ImGui::GetFrameHeight(), remaining * 0.41f);
 		variableTable->draw(tableHeight);
+		ImGui::Separator();
 		plotsTree->draw(ImGui::GetContentRegionAvail().y);
 	}
 	ImGui::End();
@@ -239,180 +230,153 @@ void Gui::drawLeftPanel()
 
 void Gui::drawPreferencesWindow()
 {
-	if (showPreferencesWindow)
-		ImGui::OpenPopup("常规");
+	const bool wasOpen = showPreferencesWindow;
+	if (wasOpen)
+		ImGui::OpenPopup("首选项");
 
 	const float scale = GuiHelper::contentScale;
-	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	ImGui::SetNextWindowSize(ImVec2(720 * scale, 540 * scale));
-	if (ImGui::BeginPopupModal("常规", &showPreferencesWindow, 0))
+	if (GuiHelper::beginSettingsDialog("首选项", &showPreferencesWindow, 690))
 	{
+		if (ImGui::IsWindowAppearing())
+			uiScalePreviewPercent_ = static_cast<int>(std::lround(uiScale_ * 100.0f));
 		const float buttonHeight = ImGui::GetFrameHeight();
-		const float contentHeight = ImGui::GetContentRegionAvail().y - buttonHeight - ImGui::GetStyle().ItemSpacing.y * 2.0f;
 		const float labelW = 160.0f;
-		if (ImGui::BeginChild("##prefsContent", ImVec2(-FLT_MIN, contentHeight), false))
+		ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(8.0f * scale, 2.0f * scale));
+		GuiHelper::sectionHeader("常规");
+		if (GuiHelper::beginForm("##prefsGeneralForm", labelW))
 		{
-			if (ImGui::BeginTabBar("##prefsTabs"))
+			GuiHelper::formRow("个性主题:");
+			const char* themes[] = {"浅色", "深色", "跟随主题"};
+			int themeIndex = static_cast<int>(uiTheme_);
+			ImGui::SetNextItemWidth(-GuiHelper::formHintWidth());
+			if (ImGui::Combo("##uiTheme", &themeIndex, themes, IM_ARRAYSIZE(themes)))
 			{
-				if (ImGui::BeginTabItem("常规"))
-				{
-					GuiHelper::sectionHeader("界面");
-					if (GuiHelper::beginForm("##prefsGeneralForm", labelW))
-					{
-						GuiHelper::formRow("界面缩放:");
-						float scalePercent = uiScale_ * 100.0f;
-						ImGui::SetNextItemWidth(240 * scale);
-						if (ImGui::SliderFloat("##uiScale", &scalePercent, 75.0f, 200.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
-						{
-							uiScale_ = std::clamp(scalePercent / 100.0f, 0.75f, 2.0f);
-							applyUiStyle();
-						}
-						ImGui::SameLine();
-						ImGui::TextDisabled("整体界面大小");
-
-						GuiHelper::formRow("项目自动保存:");
-						ImGui::Checkbox("##autosave", &projectAutoSave_);
-						ImGui::SameLine();
-						ImGui::TextDisabled("每 2 分钟自动保存项目文件");
-
-						GuiHelper::formRow("日志目录:");
-						{
-							const float btnW = 68 * scale;
-							const float spacing = ImGui::GetStyle().ItemSpacing.x;
-							ImGui::SetNextItemWidth(std::max(120 * scale, ImGui::GetContentRegionAvail().x - btnW * 2 - spacing * 2));
-							ImGui::InputText("##logDirectory", &logDirectory_, 0, NULL, NULL);
-							ImGui::SameLine();
-							if (ImGui::Button("打开##openLogDir", ImVec2(btnW, 0)))
-							{
-								if (!logDirectory_.empty())
-								{
-									std::error_code ec;
-									std::filesystem::create_directories(logDirectory_, ec);
-									openWebsite(logDirectory_.c_str());
-								}
-							}
-							ImGui::SameLine();
-							if (ImGui::Button("选择…##pickLogDir", ImVec2(btnW, 0)))
-							{
-								std::string dir = logDirectory_;
-								if (openLogDirectory(dir))
-									logDirectory_ = dir;
-							}
-						}
-
-						GuiHelper::formRow("浮点小数位:");
-						int precision = floatPrecision_;
-						ImGui::SetNextItemWidth(240 * scale);
-						if (ImGui::SliderInt("##floatPrecision", &precision, 0, 9, "%d", ImGuiSliderFlags_AlwaysClamp))
-						{
-							floatPrecision_ = precision;
-							applyUiStyle();
-						}
-						ImGui::SameLine();
-						ImGui::TextDisabled("曲线、表格和统计的小数位数");
-
-						GuiHelper::formRowWithHint("采样内存 [MB]:", "样本内存上限：达到上限后图中最旧的样本被丢弃；日志文件仍保留所有样本。设为 0 表示无限制。");
-						uint32_t memoryMb = sampleMemoryLimitMB_;
-						ImGui::SetNextItemWidth(160 * scale);
-						if (ImGui::InputScalar("##sampleMemoryLimit", ImGuiDataType_U32, &memoryMb, NULL, NULL, "%u"))
-						{
-							sampleMemoryLimitMB_ = memoryMb;
-							if (viewerDataHandler)
-							{
-								auto settings = viewerDataHandler->getSettings();
-								settings.sampleMemoryLimitMB = sampleMemoryLimitMB_;
-								viewerDataHandler->setSettings(settings);
-							}
-						}
-						ImGui::SameLine();
-						ImGui::TextDisabled("0 = 无限制");
-
-						GuiHelper::formRow("使用统计:");
-						ImGui::BeginDisabled(true);
-						ImGui::Checkbox("##usageStatistics", &usageStatistics_);
-						ImGui::EndDisabled();
-						ImGui::SameLine();
-						ImGui::TextDisabled("GS32Scope 不收集或发送使用统计");
-
-						GuiHelper::endForm();
-					}
-					ImGui::EndTabItem();
-				}
-
-				if (ImGui::BeginTabItem("图表导出"))
-				{
-					GuiHelper::sectionHeader("图表 PNG 导出");
-					if (GuiHelper::beginForm("##prefsExportForm", labelW))
-					{
-						GuiHelper::formRow("导出目录:");
-						{
-							const float btnW = 84 * scale;
-							const float spacing = ImGui::GetStyle().ItemSpacing.x;
-							ImGui::SetNextItemWidth(std::max(120 * scale, ImGui::GetContentRegionAvail().x - btnW - spacing));
-							ImGui::InputText("##screenshotDir", &screenshotDirectory_, 0, NULL, NULL);
-							ImGui::SameLine();
-							if (ImGui::Button("选择…##shotDir", ImVec2(btnW, 0)))
-							{
-								std::string dir;
-								if (openLogDirectory(dir))
-									screenshotDirectory_ = dir;
-							}
-						}
-
-						GuiHelper::formRow("文件名:");
-						ImGui::SetNextItemWidth(280 * scale);
-						ImGui::InputText("##screenshotName", &screenshotFileName_, 0, NULL, NULL);
-						ImGui::SameLine();
-						ImGui::TextDisabled(".png");
-
-						GuiHelper::formRow("每次询问保存位置:");
-						ImGui::Checkbox("##shotAsk", &screenshotAskLocation_);
-
-						GuiHelper::formRow("递增文件名:");
-						ImGui::Checkbox("##shotIncrement", &screenshotIncrement_);
-						ImGui::SameLine();
-						ImGui::TextDisabled("连续保存时自动追加序号");
-
-						GuiHelper::endForm();
-					}
-					ImGui::Spacing();
-					ImGui::TextWrapped("快捷键 Ctrl+P 或“文件 → 保存图表为 PNG”可导出当前图表窗口区域。");
-					ImGui::EndTabItem();
-				}
-				ImGui::EndTabBar();
+				uiTheme_ = static_cast<UiTheme>(themeIndex);
+				uiThemeApplyPending_ = true;
 			}
-		}
-		ImGui::EndChild();
 
-		const float resetW = 130.0f * scale;
-		ImGui::SetCursorPos(ImVec2(ImGui::GetStyle().WindowPadding.x, ImGui::GetWindowSize().y - buttonHeight - ImGui::GetStyle().WindowPadding.y));
-		if (ImGui::Button("恢复默认", ImVec2(resetW, buttonHeight)))
+			GuiHelper::formRow("界面缩放:");
+			ImGui::SetNextItemWidth(-GuiHelper::formHintWidth());
+			ImGui::SliderInt("##uiScale", &uiScalePreviewPercent_, minUiScalePercent_, maxUiScalePercent_, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+			if (ImGui::IsItemDeactivatedAfterEdit())
+			{
+				uiScale_ = uiScalePreviewPercent_ / 100.0f;
+				uiScaleApplyPending_ = true;
+			}
+			ImGui::SameLine();
+			ImGui::HelpMarker("整体界面大小，松开滑块后应用。默认 100%。");
+
+			GuiHelper::formRow("项目自动保存:");
+			ImGui::Checkbox("##autosave", &projectAutoSave_);
+			ImGui::SameLine();
+			ImGui::HelpMarker("每 2 分钟自动保存项目文件。");
+
+			GuiHelper::formRow("日志目录:");
+			{
+				const float btnW = 62 * scale;
+				const float spacing = ImGui::GetStyle().ItemSpacing.x;
+				ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - btnW - spacing));
+				ImGui::InputText("##logDirectory", &logDirectory_, ImGuiInputTextFlags_ReadOnly, nullptr, nullptr);
+				ImGui::SameLine();
+				if (ImGui::Button("打开##openLogDir", ImVec2(btnW, 0)) && !logDirectory_.empty())
+				{
+					std::error_code ec;
+					std::filesystem::create_directories(logDirectory_, ec);
+					if (!ec)
+						openWebsite(logDirectory_.c_str());
+				}
+			}
+
+			GuiHelper::formRow("浮点小数位:");
+			int precision = floatPrecision_;
+			ImGui::SetNextItemWidth(-GuiHelper::formHintWidth());
+			if (ImGui::InputInt("##floatPrecision", &precision, 1, 1))
+			{
+				floatPrecision_ = std::clamp(precision, 0, 9);
+				GuiHelper::floatPrecision = floatPrecision_;
+				Plot::floatPrecision = floatPrecision_;
+			}
+			ImGui::SameLine();
+			ImGui::HelpMarker("曲线、表格和统计中的浮点数小数位数。");
+
+			GuiHelper::formRowWithHint("采样内存 [MB]:", "样本内存上限：达到上限后图中最旧的样本被丢弃；日志文件仍保留所有样本。设为 0 表示无限制。");
+			uint32_t memoryMb = sampleMemoryLimitMB_;
+			ImGui::SetNextItemWidth(-GuiHelper::formHintWidth());
+			if (ImGui::InputScalar("##sampleMemoryLimit", ImGuiDataType_U32, &memoryMb, NULL, NULL, "%u"))
+			{
+				sampleMemoryLimitMB_ = memoryMb;
+				if (viewerDataHandler)
+				{
+					auto settings = viewerDataHandler->getSettings();
+					settings.sampleMemoryLimitMB = sampleMemoryLimitMB_;
+					viewerDataHandler->setSettings(settings);
+				}
+			}
+			ImGui::SameLine();
+			ImGui::HelpMarker("样本内存上限：达到上限后图中最旧的样本被丢弃；日志文件仍保留所有样本。设为 0 表示无限制。");
+
+
+			GuiHelper::endForm();
+		}
+		GuiHelper::sectionHeader("变量导出");
+		if (GuiHelper::beginForm("##prefsExportForm", labelW))
 		{
-			uiScale_ = 1.0f;
-			floatPrecision_ = 6;
-			projectAutoSave_ = true;
-			sampleMemoryLimitMB_ = 1024;
-			screenshotDirectory_.clear();
-			screenshotFileName_ = "GS32Scope_screenshot";
-			screenshotIncrement_ = true;
-			screenshotAskLocation_ = false;
-			applyUiStyle();
-			if (viewerDataHandler)
+			GuiHelper::formRow("每次询问保存位置:");
+			ImGui::Checkbox("##shotAsk", &screenshotAskLocation_);
+			ImGui::SameLine();
+			ImGui::HelpMarker("每次导出都打开另存为对话框。");
+
+			GuiHelper::formRow("导出目录:");
 			{
-				auto settings = viewerDataHandler->getSettings();
-				settings.sampleMemoryLimitMB = sampleMemoryLimitMB_;
-				viewerDataHandler->setSettings(settings);
+				const float btnW = 60 * scale;
+				const float spacing = ImGui::GetStyle().ItemSpacing.x;
+				ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - 2 * (btnW + spacing)));
+				std::string path = screenshotDirectory_.empty() ? defaultPicturesDirectory().string() : screenshotDirectory_;
+				ImGui::InputText("##screenshotDir", &path, ImGuiInputTextFlags_ReadOnly, nullptr, nullptr);
+				ImGui::SameLine();
+				if (ImGui::Button("…##shotDir", ImVec2(btnW, 0)))
+				{
+					std::string dir;
+					if (openLogDirectory(dir))
+						screenshotDirectory_ = dir;
+				}
+				ImGui::SameLine();
+				if (ImGui::Button("打开##shotDir", ImVec2(btnW, 0)))
+				{
+					auto dir = screenshotDirectory_.empty() ? defaultPicturesDirectory() : std::filesystem::path(screenshotDirectory_);
+					std::error_code ec;
+					std::filesystem::create_directories(dir, ec);
+					if (!ec)
+						openWebsite(dir.string().c_str());
+				}
 			}
+
+			GuiHelper::formRow("文件名:");
+			ImGui::SetNextItemWidth(-GuiHelper::formHintWidth());
+			ImGui::InputText("##screenshotName", &screenshotFileName_, 0, NULL, NULL);
+			ImGui::SameLine();
+			ImGui::HelpMarker("导出文件的基础名称，后缀为 .png。");
+
+			GuiHelper::formRow("递增文件名:");
+			ImGui::Checkbox("##shotIncrement", &screenshotIncrement_);
+			ImGui::SameLine();
+			ImGui::HelpMarker("连续保存时自动追加序号，避免覆盖已有文件。");
+
+			GuiHelper::endForm();
 		}
-		ImGui::SameLine();
+
+		ImGui::PopStyleVar();
+
+		ImGui::Separator();
 		if (ImGui::Button("完成", ImVec2(ImGui::GetContentRegionAvail().x, buttonHeight)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
 		{
-			savePreferences();
 			showPreferencesWindow = false;
 			ImGui::CloseCurrentPopup();
 		}
 		ImGui::EndPopup();
 	}
+	if (wasOpen && !showPreferencesWindow)
+		savePreferences();
 }
 
 std::string Gui::makeScreenshotPath() const
@@ -482,7 +446,7 @@ bool Gui::savePlotsToPng()
 {
 	if (plotHandler->getPlotsCount() == 0)
 	{
-		setStatusMessage("没有可导出的图表");
+		setStatusMessage("没有可导出的组件");
 		return false;
 	}
 	std::string path;
@@ -504,9 +468,9 @@ bool Gui::savePlotsToPng()
 	glfwGetFramebufferSize(window, &fbWidth, &fbHeight);
 	if (!saveFramebufferToPng(path, fbWidth, fbHeight))
 	{
-		setStatusMessage("保存图表图片失败: " + path);
+		setStatusMessage("保存组件图片失败: " + path);
 		return false;
 	}
-	setStatusMessage("已保存图表图片到: " + path);
+	setStatusMessage("已保存组件图片到: " + path);
 	return true;
 }

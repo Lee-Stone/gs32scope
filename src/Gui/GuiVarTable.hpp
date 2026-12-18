@@ -28,15 +28,16 @@ class VariableTableWindow
 		importVariablesWindow = std::make_shared<ImportVariablesWindow>(parser.get(), projectElfPath, projectConfigPath, variableHandler);
 	}
 
-	void draw(float totalHeight = -1.0f)
+	void draw(float totalHeight)
 	{
 		static ImGuiTableFlags flags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersOuter |
-									   ImGuiTableFlags_BordersV | ImGuiTableFlags_Resizable | ImGuiTableFlags_NoSavedSettings;
+									   ImGuiTableFlags_BordersV | ImGuiTableFlags_NoBordersInBody | ImGuiTableFlags_Resizable | ImGuiTableFlags_NoSavedSettings;
 		static std::set<std::string> selection;
+		std::erase_if(selection, [this](const std::string& name) { return !variableHandler->contains(name); });
 
 		const float scale = GuiHelper::contentScale;
 		const float startY = ImGui::GetCursorPosY();
-		const float buttonH = ImGui::GetFrameHeight();
+		const float buttonH = ImGui::GetFrameHeight() + 4 * scale;
 		const bool running = viewerDataHandler->getState() == DataHandlerBase::State::RUN;
 
 		const float toolbarGap = ImGui::GetStyle().ItemSpacing.x;
@@ -50,16 +51,7 @@ class VariableTableWindow
 		drawUpdateAddressesFromElf(toolbarW, buttonH);
 
 		static std::string search{};
-		ImGui::AlignTextToFramePadding();
-		ImGui::TextUnformatted("搜索");
-		ImGui::SameLine();
-		const float clearW = buttonH;
-		const float spacing = ImGui::GetStyle().ItemSpacing.x;
-		ImGui::SetNextItemWidth(std::max(60.0f * scale, ImGui::GetContentRegionAvail().x - clearW - spacing));
-		ImGui::InputText("##search", &search, 0, NULL, NULL);
-		ImGui::SameLine();
-		if (ImGui::Button("×##clearSearch", ImVec2(clearW, buttonH)))
-			search.clear();
+		GuiHelper::searchField(search);
 
 		float tableHeight = 0.0f;
 		if (totalHeight > 0.0f)
@@ -73,11 +65,16 @@ class VariableTableWindow
 			ImGui::TableSetupScrollFreeze(0, 1);
 			ImGui::TableSetupColumn("名称", ImGuiTableColumnFlags_WidthStretch, 1.6f);
 			ImGui::TableSetupColumn("地址", ImGuiTableColumnFlags_WidthFixed, 108.0f * scale);
-			ImGui::TableSetupColumn("类型", ImGuiTableColumnFlags_WidthFixed, 88.0f * scale);
+			ImGui::TableSetupColumn("类型", ImGuiTableColumnFlags_WidthFixed, 54.0f * scale);
 			ImGui::TableHeadersRow();
 
 			std::optional<std::string> varNameToDelete;
-
+			if (ImGui::BeginPopupContextWindow("##variableContext", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems))
+			{
+				if (ImGui::MenuItem("新建"))
+					variableHandler->addNewVariable("");
+				ImGui::EndPopup();
+			}
 			for (std::shared_ptr<Variable> var : *variableHandler)
 			{
 				const std::string name = var->getName();
@@ -100,7 +97,7 @@ class VariableTableWindow
 						variableEditWindow->setShowVariableEditWindowState(true);
 					}
 
-					if (ImGui::GetIO().KeyCtrl && var->getIsFound())
+					if (ImGui::GetIO().KeyCtrl)
 					{
 						if (itemIsSelected)
 							selection.erase(name);
@@ -129,8 +126,8 @@ class VariableTableWindow
 
 				if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_None))
 				{
-					if (selection.empty())
-						selection.insert(name);
+					if (!selection.contains(name))
+						selection = {name};
 
 					std::set<std::string>* selectionPtr = &selection;
 					ImGui::SetDragDropPayload("MY_DND", &selectionPtr, sizeof(selectionPtr));
@@ -149,7 +146,7 @@ class VariableTableWindow
 				if (var->getIsFound())
 					ImGui::Text("0x%s", GuiHelper::intToHexString(var->getAddress()).c_str());
 				else
-					ImGui::TextColored(ImVec4(1.0f, 0.32f, 0.32f, 1.0f), "未找到");
+					ImGui::TextColored(GuiHelper::errorTextColor(), "未找到");
 
 				ImGui::TableSetColumnIndex(2);
 				ImGui::TextUnformatted(var->getTypeStr().c_str());

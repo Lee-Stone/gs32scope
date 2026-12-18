@@ -35,7 +35,7 @@ class ImportVariablesWindow
 		}
 
 		ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-		ImGui::SetNextWindowSize(ImVec2(600 * GuiHelper::contentScale, 560 * GuiHelper::contentScale), ImGuiCond_Once);
+		GuiHelper::setDialogSize(530, 390);
 
 		if (ImGui::BeginPopupModal("导入变量", &showImportVariablesWindow, 0))
 		{
@@ -57,18 +57,7 @@ class ImportVariablesWindow
 			}
 
 			static std::string search{};
-			ImGui::AlignTextToFramePadding();
-			ImGui::TextUnformatted("搜索");
-			ImGui::SameLine();
-			const float clearW = ImGui::GetFrameHeight();
-			const float spacing = ImGui::GetStyle().ItemSpacing.x;
-			ImGui::SetNextItemWidth(std::max(80.0f * GuiHelper::contentScale, ImGui::GetContentRegionAvail().x - clearW - spacing));
-			ImGui::InputText("##search", &search, 0, NULL, NULL);
-			ImGui::SameLine();
-			if (ImGui::Button("×##clearSearch", ImVec2(clearW, clearW)))
-				search.clear();
-			ImGui::SameLine();
-			ImGui::HelpMarker("双击变量可立即导入；如果找不到变量，请检查 ELF 文件与编译选项。");
+			GuiHelper::searchField(search, false, "双击变量可立即导入。");
 
 			const bool doubleClickImport = drawImportVariablesTable(parser->getParsedData(), selection, search);
 
@@ -106,7 +95,7 @@ class ImportVariablesWindow
 				shouldUpdate = true;
 			}
 
-			if (ImGui::Button("完成", ImVec2(-FLT_MIN, 0)))
+			if (ImGui::Button("完成", ImVec2(-FLT_MIN, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
 			{
 				showImportVariablesWindow = false;
 				ImGui::CloseCurrentPopup();
@@ -139,7 +128,7 @@ class ImportVariablesWindow
 		static ImGuiTableFlags flags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersOuter | ImGuiTableFlags_BordersV | ImGuiTableFlags_Resizable;
 		bool doubleClickImport = false;
 
-		if (ImGui::BeginTable("table_scrolly", 2, flags, ImVec2(0.0f, 350 * GuiHelper::contentScale)))
+		if (ImGui::BeginTable("table_scrolly", 2, flags, ImVec2(0.0f, std::max(ImGui::GetTextLineHeightWithSpacing(), ImGui::GetContentRegionAvail().y - 2 * ImGui::GetFrameHeightWithSpacing()))))
 		{
 			ImGui::TableSetupScrollFreeze(0, 1);
 			ImGui::TableSetupColumn("名称", 0);
@@ -157,7 +146,7 @@ class ImportVariablesWindow
 				const bool item_is_selected = selection.contains(name);
 
 				ImGuiSelectableFlags selectable_flags = ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowItemOverlap | ImGuiSelectableFlags_AllowDoubleClick;
-				if (ImGui::Selectable(name.c_str(), item_is_selected, selectable_flags, ImVec2(0, 12 * GuiHelper::contentScale)))
+				if (ImGui::Selectable(name.c_str(), item_is_selected, selectable_flags, ImVec2(0, ImGui::GetTextLineHeight())))
 				{
 					if (ImGui::GetIO().KeyCtrl)
 					{

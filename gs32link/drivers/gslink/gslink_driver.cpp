@@ -77,6 +77,19 @@ GS32LINK_EXPORT int gs32_list_ports(char* buf, uint32_t buflen) {
     return (int)ports.size();
 }
 
+/* NUL-separated device IDs. Returns the required byte count, including the final NUL. */
+GS32LINK_EXPORT int gs32_list_jtag_devices(char* buf, uint32_t buflen) {
+    gs32::FtdiJtag jtag;
+    std::string entries;
+    for (const auto& id : jtag.listDeviceIds()) {
+        entries += id;
+        entries += '\0';
+    }
+    if (buf && buflen > entries.size())
+        memcpy(buf, entries.c_str(), entries.size() + 1);
+    return static_cast<int>(entries.size() + 1);
+}
+
 GS32LINK_EXPORT int gs32_get_version(char* buf, uint32_t buflen) {
     static const char* v = "gs32link gslink 0.5.0 (D2XX, layered+batch)";
     if (!buf) return (int)strlen(v) + 1;
@@ -146,7 +159,7 @@ GS32LINK_EXPORT int gs32_open(const gs32_config_t* cfg, gs32_handle_t* out) {
 
     /* 连接即完成 TAP/DM 初始化并校验目标; 失败则连接失败 */
     int initRc = s->dbg.ensureReady();
-    if (initRc != GS32_OK && !s->jtag.usingLibusb()) {
+    if (initRc != GS32_OK && !port && !s->jtag.usingLibusb()) {
         /* D2XX 可能开到了另一台 FTDI 设备(本机插了多个 FTDI 时就是这种情况):
          * 关掉, 用 libftdi 直连 0x0403:0x6010 再试一次. */
         std::string e2;

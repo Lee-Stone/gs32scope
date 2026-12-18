@@ -57,6 +57,7 @@ class Variable
 	std::string getTypeStr() const;
 
 	void setRawValue(uint32_t value);
+	uint32_t getRawValue() const { return rawValue; }
 	void setValue(double val);
 	double getValue() const;
 

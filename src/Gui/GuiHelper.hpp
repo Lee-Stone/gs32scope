@@ -17,9 +17,20 @@ namespace GuiHelper
  * @brief scale of the content used in the Gui settings
  *
  */
-static float contentScale = 1.0f;
-static int floatPrecision = 6;
-static ImFont* boldFont = nullptr;
+inline float contentScale = 1.0f;
+inline int floatPrecision = 6;
+inline ImFont* boldFont = nullptr;
+inline bool lightTheme = false;
+
+inline ImVec4 backdropColor()
+{
+	return lightTheme ? ImVec4(0.953f, 0.937f, 0.945f, 1.0f) : ImVec4(0.075f, 0.075f, 0.082f, 1.0f);
+}
+
+inline ImVec4 errorTextColor()
+{
+	return lightTheme ? ImVec4(0.64f, 0.13f, 0.23f, 1.0f) : ImVec4(1.0f, 0.42f, 0.42f, 1.0f);
+}
 
 static ImVec4 white = (ImVec4)ImColor::HSV(0.0f, 0.0f, 1.0f);
 
@@ -63,7 +74,13 @@ bool beginForm(const char* id, float labelWidth = 190.0f);
 void endForm();
 void formRow(const char* label);
 void formRowWithHint(const char* label, const char* hint);
-void sectionHeader(const char* title);
+void sectionHeader(const char* title, const char* help = nullptr);
+void drawDockFrame();
+float formHintWidth();
+bool iconButton(const char* id, ImWchar icon);
+void searchField(std::string& query, bool focus = false, const char* help = nullptr);
+bool beginSettingsDialog(const char* title, bool* open, float width);
+void setDialogSize(float width, float height);
 void pushBoldFont();
 void popBoldFont();
 

@@ -1,4 +1,6 @@
+#include "imgui_internal.h"
 #include "Gui.hpp"
+#include "implot_internal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -20,27 +22,17 @@ double ringValue(const double* data, uint32_t offset, uint32_t size, uint32_t in
 	return data[(offset + index) % size];
 }
 
-uint32_t ringIndexForValue(const double* data, uint32_t offset, uint32_t size, double value)
+uint32_t ringTimeLowerBound(const double* data, uint32_t offset, uint32_t count, double value)
 {
-	if (size == 0)
-		return 0;
 	uint32_t lo = 0;
-	uint32_t hi = size - 1;
+	uint32_t hi = count;
 	while (lo < hi)
 	{
 		const uint32_t mid = lo + (hi - lo) / 2;
-		const double midValue = ringValue(data, offset, size, mid);
-		if (midValue < value)
+		if (ringValue(data, offset, count, mid) < value)
 			lo = mid + 1;
 		else
 			hi = mid;
-	}
-	if (lo > 0)
-	{
-		const double a = ringValue(data, offset, size, lo - 1);
-		const double b = ringValue(data, offset, size, lo);
-		if (std::fabs(a - value) < std::fabs(b - value))
-			return lo - 1;
 	}
 	return lo;
 }
@@ -56,7 +48,226 @@ std::string formatDouble(double value, int precision = -1)
 
 std::string formatTimeValue(double value)
 {
-	return formatDouble(value, std::min(6, std::max(2, GuiHelper::floatPrecision)));
+	const double magnitude = std::abs(value);
+	if (magnitude > 0.0 && magnitude < 0.001)
+		return formatDouble(value * 1000000.0, 3) + " µs";
+	if (magnitude > 0.0 && magnitude < 1.0)
+		return formatDouble(value * 1000.0, 3) + " ms";
+	return formatDouble(value, 3) + " s";
+}
+
+// Use ImPlot for hit testing and dragging, and draw the thin dashed ruler separately.
+void drawCursorLine(ImDrawList& draw, ImVec2 first, ImVec2 last, bool horizontal, size_t index)
+{
+	const float scale = GuiHelper::contentScale;
+	const float dash = (index == 0 ? 2.5f : 8.0f) * scale;
+	const float gap = (index == 0 ? 3.0f : 6.0f) * scale;
+	const float begin = horizontal ? first.x : first.y;
+	const float extent = horizontal ? last.x : last.y;
+	ImVec4 lineColor = GuiHelper::lightTheme ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : GuiHelper::white;
+	lineColor.w = 0.85f;
+	const ImU32 color = ImGui::GetColorU32(lineColor);
+	for (float pos = begin; pos < extent; pos += dash + gap)
+	{
+		const float end = std::min(pos + dash, extent);
+		if (horizontal)
+			draw.AddLine(ImVec2(pos, first.y), ImVec2(end, first.y), color);
+		else
+			draw.AddLine(ImVec2(first.x, pos), ImVec2(first.x, end), color);
+	}
+}
+
+std::optional<uint32_t> nearestCursorSample(double x, ImPlotRange visible, bool timeAxis,
+										   const double* samples, uint32_t offset, uint32_t count)
+{
+	if (count == 0 || !visible.Contains(x))
+		return std::nullopt;
+	if (timeAxis)
+	{
+		const auto begin = ringTimeLowerBound(samples, offset, count, visible.Min);
+		const auto end = ringTimeLowerBound(samples, offset, count, std::nextafter(visible.Max, INFINITY));
+		if (begin >= end)
+			return std::nullopt;
+		const auto index = std::clamp(ringTimeLowerBound(samples, offset, count, x), begin, end - 1);
+		if (index > begin && std::abs(ringValue(samples, offset, count, index - 1) - x) <
+							  std::abs(ringValue(samples, offset, count, index) - x))
+			return index - 1;
+		return index;
+	}
+
+	std::optional<uint32_t> nearest;
+	double distance = std::numeric_limits<double>::infinity();
+	// XY X-values are not ordered, so examine each visible point.
+	for (uint32_t i = 0; i < count; ++i)
+	{
+		const double value = ringValue(samples, offset, count, i);
+		if (visible.Contains(value) && std::abs(value - x) < distance)
+		{
+			distance = std::abs(value - x);
+			nearest = i;
+		}
+	}
+	return nearest;
+}
+
+struct CursorSamples
+{
+	std::array<std::optional<uint32_t>, 2> indices{};
+};
+
+void drawSnappedPoints(const CursorSamples& cursors, const char* seriesLabel,
+					   const double* xs, const double* ys, uint32_t offset, uint32_t count)
+{
+	const auto* item = ImPlot::GetItem(seriesLabel);
+	if (!item || !item->Show)
+		return;
+	ImPlot::PushPlotClipRect();
+	auto& draw = *ImPlot::GetPlotDrawList();
+	const float radius = 3.0f * GuiHelper::contentScale;
+	for (const auto index : cursors.indices)
+		if (index)
+		{
+			const double y = ringValue(ys, offset, count, *index);
+			if (!std::isfinite(y))
+				continue;
+			const auto point = ImPlot::PlotToPixels(ringValue(xs, offset, count, *index), y);
+			draw.AddCircleFilled(point, radius + 1.0f, IM_COL32(29, 29, 32, 255));
+			draw.AddCircleFilled(point, radius, IM_COL32(250, 250, 250, 255));
+		}
+	ImPlot::PopPlotClipRect();
+}
+
+CursorSamples drawPlotCursors(Plot& plot, bool timeAxis, bool followTime,
+									const double* samples, uint32_t offset, uint32_t count)
+{
+	CursorSamples result;
+	if (!plot.cursorsEnabled)
+		return result;
+
+	const auto limits = ImPlot::GetPlotLimits();
+	const bool showX = plot.cursorMode != Plot::CursorMode::Y_ONLY;
+	const bool showY = plot.cursorMode != Plot::CursorMode::X_ONLY;
+	const double shiftX = followTime && plot.cursorViewportStart ? limits.X.Min - *plot.cursorViewportStart : 0.0;
+	plot.cursorViewportStart = followTime ? std::optional<double>(limits.X.Min) : std::nullopt;
+	const ImVec2 first = ImPlot::GetPlotPos();
+	const auto size = ImPlot::GetPlotSize();
+	const ImVec2 last(first.x + size.x, first.y + size.y);
+	const float pad = 5.0f * GuiHelper::contentScale;
+	const ImVec4 hiddenLine(1, 1, 1, 0);
+	const auto flags = ImPlotDragToolFlags_NoFit;
+	std::array<double, 2> xs{}, ys{};
+
+	for (size_t i = 0; i < 2; ++i)
+	{
+		const double fraction = (i + 1) / 3.0;
+		if (showX)
+		{
+			double pos = plot.cursorX[i] ? *plot.cursorX[i] + shiftX : limits.X.Min + limits.X.Size() * fraction;
+			if (followTime)
+				pos = std::clamp(pos, limits.X.Min, limits.X.Max);
+			auto selection = nearestCursorSample(pos, limits.X, timeAxis, samples, offset,
+												 plot.snapToSample || timeAxis ? count : 0);
+			double displayed = plot.snapToSample && selection ? ringValue(samples, offset, count, *selection) : pos;
+			if (ImPlot::DragLineX(0x80 + static_cast<int>(i), &displayed, hiddenLine, 1.0f, flags))
+			{
+				pos = std::clamp(displayed, limits.X.Min, limits.X.Max);
+				selection = nearestCursorSample(pos, limits.X, timeAxis, samples, offset,
+												plot.snapToSample || timeAxis ? count : 0);
+			}
+			plot.cursorX[i] = pos;
+			result.indices[i] = selection;
+			xs[i] = plot.snapToSample && selection ? ringValue(samples, offset, count, *selection) : pos;
+		}
+		if (showY)
+		{
+			double pos = plot.cursorY[i].value_or(limits.Y.Min + limits.Y.Size() * fraction);
+			if (ImPlot::DragLineY(0x80 + static_cast<int>(i), &pos, hiddenLine, 1.0f, flags))
+				pos = std::clamp(pos, limits.Y.Min, limits.Y.Max);
+			plot.cursorY[i] = pos;
+			ys[i] = pos;
+		}
+	}
+
+	auto& draw = *ImPlot::GetPlotDrawList();
+	ImPlot::PushPlotClipRect();
+	const auto labelColor = ImGui::GetColorU32(ImGuiCol_Text);
+	float labelTop = first.y + pad;
+	auto clampX = [&](float x, float width)
+	{
+		return std::clamp(x, first.x + pad, std::max(first.x + pad, last.x - width - pad));
+	};
+	if (showX)
+	{
+		const double dx = xs[1] - xs[0];
+		const auto formatX = [&](double value) { return timeAxis ? formatTimeValue(value) : formatDouble(value); };
+		const std::string firstText = "x0 = " + formatX(xs[0]);
+		std::string secondText = "x1 = " + formatX(xs[1]) + "\ndx = " + formatX(dx);
+		if (timeAxis && std::abs(dx) > 1e-12)
+			secondText += "\n1/dt = " + formatDouble(1.0 / std::abs(dx), 1) + " Hz";
+		const std::array<std::string, 2> labels = {firstText, secondText};
+		float previousLeft = 0.0f, previousRight = 0.0f;
+		for (size_t i = 0; i < 2; ++i)
+		{
+			const float x = ImPlot::PlotToPixels(xs[i], limits.Y.Min).x;
+			if (x < first.x || x > last.x)
+				continue;
+			drawCursorLine(draw, ImVec2(x, first.y), ImVec2(x, last.y), false, i);
+			const ImVec2 textSize = ImGui::CalcTextSize(labels[i].c_str());
+			const bool left = xs[i] < xs[1 - i] || (xs[0] == xs[1] && i == 0);
+			const float tx = clampX(left ? x - pad - textSize.x : x + pad, textSize.x);
+			float ty = first.y + pad;
+			if (i == 1 && tx < previousRight && tx + textSize.x > previousLeft)
+				ty += ImGui::GetTextLineHeight() + pad;
+			draw.AddText(ImVec2(tx, ty), labelColor, labels[i].c_str());
+			previousLeft = tx;
+			previousRight = tx + textSize.x;
+			labelTop = std::max(labelTop, ty + textSize.y + pad);
+		}
+	}
+	if (showY)
+	{
+		const double dy = ys[1] - ys[0];
+		const double dx = xs[1] - xs[0];
+		std::string secondText = "dy = " + formatDouble(dy) + "\ny1 = " + formatDouble(ys[1]);
+		if (showX && std::abs(dx) > 1e-12)
+			secondText = "dy/dx = " + formatDouble(dy / dx) + "\n" + secondText;
+		const std::array<std::string, 2> labels = {"y0 = " + formatDouble(ys[0]), secondText};
+		float previousTop = 0.0f, previousBottom = 0.0f;
+		for (size_t i = 0; i < 2; ++i)
+		{
+			const float y = ImPlot::PlotToPixels(limits.X.Min, ys[i]).y;
+			if (y < first.y || y > last.y)
+				continue;
+			drawCursorLine(draw, ImVec2(first.x, y), ImVec2(last.x, y), true, i);
+			const auto& label = labels[i];
+			const auto textSize = ImGui::CalcTextSize(label.c_str());
+			const bool below = ys[i] < ys[1 - i] || (ys[0] == ys[1] && i == 0);
+			const float bottom = std::max(labelTop, last.y - textSize.y - pad);
+			float ty = std::clamp(below ? y + pad : y - pad - textSize.y, labelTop, bottom);
+			if (i == 1 && ty < previousBottom && ty + textSize.y > previousTop)
+			{
+				const float above = previousTop - pad - textSize.y;
+				ty = above >= labelTop ? above : std::min(previousBottom + pad, bottom);
+			}
+			// Right-align each row against the Y-side edge.
+			for (size_t start = 0; start < label.size();)
+			{
+				const size_t end = label.find('\n', start);
+				const char* lineEnd = end == std::string::npos ? label.data() + label.size() : label.data() + end;
+				const float width = ImGui::CalcTextSize(label.data() + start, lineEnd).x;
+				draw.AddText(ImVec2(clampX(last.x - width - pad, width), ty), labelColor, label.data() + start, lineEnd);
+				ty += ImGui::GetTextLineHeight();
+				if (end == std::string::npos)
+					break;
+				start = end + 1;
+			}
+			previousTop = ty - textSize.y;
+			previousBottom = ty;
+		}
+	}
+	ImPlot::PopPlotClipRect();
+
+	return result;
 }
 
 void ensureDecreasingRange(double& minValue, double& maxValue)
@@ -116,9 +327,13 @@ void Gui::drawPlotWindow(std::shared_ptr<Plot> plot)
 	if (firstTime && mainDockSpaceId_)
 		ImGui::SetNextWindowDockID(mainDockSpaceId_, ImGuiCond_Once);
 
+	ImGuiWindowClass plotClass;
+	plotClass.DockNodeFlagsOverrideSet = ImGuiDockNodeFlags_NoWindowMenuButton | ImGuiDockNodeFlags_NoCloseButton;
+	ImGui::SetNextWindowClass(&plotClass);
 	bool open = true;
 	if (ImGui::Begin(windowName.c_str(), &open))
 	{
+		GuiHelper::drawDockFrame();
 		if (firstTime)
 			seenWindows.insert(windowName);
 
@@ -177,15 +392,19 @@ void Gui::drawPlotCurve(std::shared_ptr<Plot> plot)
 	if (ImPlot::BeginPlot(plot->getName().c_str(), ImVec2(-1, -1), ImPlotFlags_NoTitle | ImPlotFlags_NoChild))
 	{
 		const ImGuiIO& io = ImGui::GetIO();
-		ImPlot::SetupAxis(ImAxis_X1, plot->xShowLabel ? "时间 [s]" : NULL, 0);
+		auto* plotState = ImPlot::GetCurrentPlot();
+		ImPlot::SetupAxis(ImAxis_X1, "时间 [s]", plot->xShowLabel ? 0 : ImPlotAxisFlags_NoLabel);
 		const bool yAuto = plot->yAutoFit && !plot->yManualLimits;
 		ImPlot::SetupAxis(ImAxis_Y1, NULL, yAuto ? ImPlotAxisFlags_AutoFit : 0);
 
 		/* Scrolling the wheel during acquisition releases the time-axis lock; double click resumes it. */
-		if (running && ImPlot::IsPlotHovered() && io.MouseWheel != 0.0f && plot->xAutoFollow)
-			plot->xAutoFollow = false;
-		if (running && ImPlot::IsPlotHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-			plot->xAutoFollow = true;
+		if (running && ImGui::IsWindowHovered() && plotState->PlotRect.Contains(io.MousePos))
+		{
+			if (io.MouseWheel != 0.0f)
+				plot->xAutoFollow = false;
+			if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+				plot->xAutoFollow = true;
+		}
 
 		if (plot->pendingTriggerView)
 		{
@@ -201,8 +420,8 @@ void Gui::drawPlotCurve(std::shared_ptr<Plot> plot)
 		}
 		else if (size == 0)
 		{
-			ImPlot::SetupAxisLimits(ImAxis_X1, -1.0, 10.0, ImPlotCond_Once);
-			ImPlot::SetupAxisLimits(ImAxis_Y1, -0.1, 0.1, ImPlotCond_Once);
+			ImPlot::SetupAxisLimits(ImAxis_X1, 0.0, 1.0, ImPlotCond_Once);
+			ImPlot::SetupAxisLimits(ImAxis_Y1, 0.0, 1.0, ImPlotCond_Once);
 		}
 
 		if (plot->yManualLimits)
@@ -242,40 +461,9 @@ void Gui::drawPlotCurve(std::shared_ptr<Plot> plot)
 		plot->setIsHovered(ImPlot::IsPlotHovered());
 		dragAndDropPlot(plot);
 
-		const bool showX = plot->cursorMode == Plot::CursorMode::X_ONLY || plot->cursorMode == Plot::CursorMode::X_AND_Y;
-		const bool showY = plot->cursorMode == Plot::CursorMode::Y_ONLY || plot->cursorMode == Plot::CursorMode::X_AND_Y;
-
-		if (size > 0 && showX)
-		{
-			ImPlotRect plotLimits = ImPlot::GetPlotLimits();
-			handleMarkers(0, plot->markerX0, plotLimits, [&]()
-						  { ImPlot::Annotation(plot->markerX0.getValue(), plotLimits.Y.Max, ImVec4(0, 0, 0, 0), ImVec2(-10 * GuiHelper::contentScale, 0), true, "x0 %s", formatTimeValue(plot->markerX0.getValue()).c_str()); });
-			handleMarkers(1, plot->markerX1, plotLimits, [&]()
-						  {
-				ImPlot::Annotation(plot->markerX1.getValue(), plotLimits.Y.Max, ImVec4(0, 0, 0, 0), ImVec2(10 * GuiHelper::contentScale, 0), true, "x1 %s", formatTimeValue(plot->markerX1.getValue()).c_str());
-				const double dx = plot->markerX1.getValue() - plot->markerX0.getValue();
-				ImPlot::Annotation(plot->markerX1.getValue(), plotLimits.Y.Max, ImVec4(0, 0, 0, 0), ImVec2(10 * GuiHelper::contentScale, 20 * GuiHelper::contentScale), true, "dx %s", formatTimeValue(dx).c_str());
-				if (std::fabs(dx) > 1e-12)
-					ImPlot::Annotation(plot->markerX1.getValue(), plotLimits.Y.Max, ImVec4(0, 0, 0, 0), ImVec2(10 * GuiHelper::contentScale, 40 * GuiHelper::contentScale), true, "1/dt %s Hz", formatDouble(1.0 / dx, 2).c_str()); });
-			if (plot->snapToSample)
-			{
-				const double* ts = time.getFirstElementCopy();
-				if (plot->markerX0.getState())
-					plot->markerX0.setValue(ringValue(ts, offset, size, ringIndexForValue(ts, offset, size, plot->markerX0.getValue())));
-				if (plot->markerX1.getState())
-					plot->markerX1.setValue(ringValue(ts, offset, size, ringIndexForValue(ts, offset, size, plot->markerX1.getValue())));
-			}
-		}
-		if (showY)
-		{
-			ImPlotRect plotLimits = ImPlot::GetPlotLimits();
-			handleMarkers(2, plot->markerY0, plotLimits, [&]()
-						  { ImPlot::Annotation(plotLimits.X.Max, plot->markerY0.getValue(), ImVec4(0, 0, 0, 0), ImVec2(-80 * GuiHelper::contentScale, -8 * GuiHelper::contentScale), true, "y0 %s", formatDouble(plot->markerY0.getValue()).c_str()); }, true);
-			handleMarkers(3, plot->markerY1, plotLimits, [&]()
-						  {
-				ImPlot::Annotation(plotLimits.X.Max, plot->markerY1.getValue(), ImVec4(0, 0, 0, 0), ImVec2(-80 * GuiHelper::contentScale, 12 * GuiHelper::contentScale), true, "y1 %s", formatDouble(plot->markerY1.getValue()).c_str());
-				ImPlot::Annotation(plotLimits.X.Max, plot->markerY1.getValue(), ImVec4(0, 0, 0, 0), ImVec2(-80 * GuiHelper::contentScale, 32 * GuiHelper::contentScale), true, "dy %s", formatDouble(plot->markerY1.getValue() - plot->markerY0.getValue()).c_str()); }, true);
-		}
+		const double* times = time.getFirstElementCopy();
+		const auto cursorSamples = drawPlotCursors(*plot, true, running && plot->xAutoFollow, times, offset, size);
+		const auto cursorSample = cursorSamples.indices[0];
 		handleDragRect(0, plot->stats, ImPlot::GetPlotLimits());
 
 		for (auto& [key, serPtr] : seriesMap)
@@ -283,32 +471,25 @@ void Gui::drawPlotCurve(std::shared_ptr<Plot> plot)
 			if (!serPtr->visible)
 				continue;
 
-			double markerValue = 0.0;
-			bool haveMarkerValue = false;
-			if (size > 0 && showX && plot->markerX0.getState())
-			{
-				const uint32_t idx = ringIndexForValue(time.getFirstElementCopy(), offset, size, plot->markerX0.getValue());
-				markerValue = ringValue(serPtr->buffer->getFirstElementCopy(), offset, size, idx);
-				haveMarkerValue = true;
-			}
-
-			std::string label = key;
-			if (haveMarkerValue)
-				label += " = " + plot->getSeriesValueString(key, markerValue);
+			const double* values = serPtr->buffer->getFirstElementCopy();
+			const double markerValue = cursorSample ? ringValue(values, offset, size, *cursorSample) : 0.0;
+			const std::string label = cursorSample ?
+				key + " = " + plot->getSeriesValueString(key, markerValue) + "###" + key : key + "###" + key;
 
 			ImPlot::SetNextLineStyle(ImVec4(serPtr->var->getColor().r, serPtr->var->getColor().g, serPtr->var->getColor().b, 1.0f));
 			ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 2.0f);
-			ImPlot::PlotLine(label.c_str(), time.getFirstElementCopy(), serPtr->buffer->getFirstElementCopy(), size, ImPlotLineFlags_None, offset, sizeof(double));
-
-			if (haveMarkerValue && plot->markerX0.getState())
-			{
-				const double xp = plot->markerX0.getValue();
-				ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 3.0f, ImVec4(1, 1, 1, 1), 0.5f);
-				ImPlot::PlotScatter("###point", &xp, &markerValue, 1);
-			}
+			ImPlot::PlotLine(label.c_str(), times, values, size, ImPlotLineFlags_None, offset, sizeof(double));
+			if (plot->snapToSample)
+				drawSnappedPoints(cursorSamples, label.c_str(), times, values, offset, size);
 		}
 
 		ImPlot::EndPlot();
+		if (plot->yManualLimits && plotState->Axes[ImAxis_Y1].IsAutoFitting())
+		{
+			plot->yManualLimits = false;
+			plot->yAutoFit = true;
+			plotState->Axes[ImAxis_Y1].PreviousFlags = ImPlotAxisFlags_AutoFit;
+		}
 	}
 }
 
@@ -335,42 +516,15 @@ void Gui::drawPlotXY(std::shared_ptr<Plot> plot)
 		ImPlot::SetupAxis(ImAxis_Y1, NULL, ImPlotAxisFlags_AutoFit);
 		if (size == 0)
 		{
-			ImPlot::SetupAxisLimits(ImAxis_X1, -1, 10, ImPlotCond_Once);
-			ImPlot::SetupAxisLimits(ImAxis_Y1, -0.1, 0.1, ImPlotCond_Once);
+			ImPlot::SetupAxisLimits(ImAxis_X1, 0.0, 1.0, ImPlotCond_Once);
+			ImPlot::SetupAxisLimits(ImAxis_Y1, 0.0, 1.0, ImPlotCond_Once);
 		}
 
 		plot->setIsHovered(ImPlot::IsPlotHovered());
 		dragAndDropPlot(plot);
 
-		const bool showX = plot->cursorMode == Plot::CursorMode::X_ONLY || plot->cursorMode == Plot::CursorMode::X_AND_Y;
-		const bool showY = plot->cursorMode == Plot::CursorMode::Y_ONLY || plot->cursorMode == Plot::CursorMode::X_AND_Y;
-		if (size > 0 && showX)
-		{
-			ImPlotRect plotLimits = ImPlot::GetPlotLimits();
-			handleMarkers(0, plot->markerX0, plotLimits, [&]()
-						  { ImPlot::Annotation(plot->markerX0.getValue(), plotLimits.Y.Max, ImVec4(0, 0, 0, 0), ImVec2(-10 * GuiHelper::contentScale, 0), true, "x0 %s", formatDouble(plot->markerX0.getValue()).c_str()); });
-			handleMarkers(1, plot->markerX1, plotLimits, [&]()
-						  {
-				ImPlot::Annotation(plot->markerX1.getValue(), plotLimits.Y.Max, ImVec4(0, 0, 0, 0), ImVec2(10 * GuiHelper::contentScale, 0), true, "x1 %s", formatDouble(plot->markerX1.getValue()).c_str());
-				ImPlot::Annotation(plot->markerX1.getValue(), plotLimits.Y.Max, ImVec4(0, 0, 0, 0), ImVec2(10 * GuiHelper::contentScale, 20 * GuiHelper::contentScale), true, "dx %s", formatDouble(plot->markerX1.getValue() - plot->markerX0.getValue()).c_str()); });
-		}
-		if (showY)
-		{
-			ImPlotRect plotLimits = ImPlot::GetPlotLimits();
-			handleMarkers(2, plot->markerY0, plotLimits, [&]()
-						  { ImPlot::Annotation(plotLimits.X.Max, plot->markerY0.getValue(), ImVec4(0, 0, 0, 0), ImVec2(-80 * GuiHelper::contentScale, -8 * GuiHelper::contentScale), true, "y0 %s", formatDouble(plot->markerY0.getValue()).c_str()); }, true);
-			handleMarkers(3, plot->markerY1, plotLimits, [&]()
-						  {
-				ImPlot::Annotation(plotLimits.X.Max, plot->markerY1.getValue(), ImVec4(0, 0, 0, 0), ImVec2(-80 * GuiHelper::contentScale, 12 * GuiHelper::contentScale), true, "y1 %s", formatDouble(plot->markerY1.getValue()).c_str());
-				const double dy = plot->markerY1.getValue() - plot->markerY0.getValue();
-				ImPlot::Annotation(plotLimits.X.Max, plot->markerY1.getValue(), ImVec4(0, 0, 0, 0), ImVec2(-80 * GuiHelper::contentScale, 32 * GuiHelper::contentScale), true, "dy %s", formatDouble(dy).c_str());
-				if (showX)
-				{
-					const double dx = plot->markerX1.getValue() - plot->markerX0.getValue();
-					if (std::fabs(dx) > 1e-12)
-						ImPlot::Annotation(plotLimits.X.Max, plot->markerY1.getValue(), ImVec4(0, 0, 0, 0), ImVec2(-80 * GuiHelper::contentScale, 52 * GuiHelper::contentScale), true, "dy/dx %s", formatDouble(dy / dx).c_str());
-				} }, true);
-		}
+		const auto cursorSamples = drawPlotCursors(*plot, false, false, xSeries.getFirstElementCopy(), offset,
+												   xAxisVariable ? size : 0);
 
 		for (auto& [key, serPtr] : seriesMap)
 		{
@@ -384,6 +538,8 @@ void Gui::drawPlotXY(std::shared_ptr<Plot> plot)
 				ImPlot::PlotLine(key.c_str(), xSeries.getFirstElementCopy(), serPtr->buffer->getFirstElementCopy(), size, ImPlotLineFlags_None, offset, sizeof(double));
 			else
 				ImPlot::PlotScatter(key.c_str(), xSeries.getFirstElementCopy(), serPtr->buffer->getFirstElementCopy(), size, ImPlotScatterFlags_None, offset, sizeof(double));
+			if (plot->snapToSample)
+				drawSnappedPoints(cursorSamples, key.c_str(), xSeries.getFirstElementCopy(), serPtr->buffer->getFirstElementCopy(), offset, size);
 		}
 		ImPlot::EndPlot();
 	}
@@ -444,22 +600,23 @@ void Gui::drawPlotTable(std::shared_ptr<Plot> plot)
 	auto& seriesMap = plot->getSeriesMap();
 
 	static std::map<std::string, std::string> writeInputs;
-	static std::map<std::string, std::string> secondaryInputs;
 
+	const float scale = GuiHelper::contentScale;
 	const bool showAddress = plot->addressColumnEnabled;
 	const bool showSecondary = plot->secondaryWriteEnabled;
-	const int columnCount = 3 + (showAddress ? 1 : 0) + (showSecondary ? 1 : 0);
+	const int columnCount = 4 + (showAddress ? 1 : 0) + (showSecondary ? 1 : 0);
 	const ImGuiTableFlags flags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersOuter |
 								  ImGuiTableFlags_BordersV | ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchProp |
 								  ImGuiTableFlags_NoSavedSettings;
 
-	ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2.0f * GuiHelper::contentScale, 0.0f));
+	ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2.0f * scale, 0.0f));
 	if (ImGui::BeginTable(("table_" + plot->getName()).c_str(), columnCount, flags))
 	{
 		ImGui::TableSetupScrollFreeze(0, 1);
 		ImGui::TableSetupColumn("名称", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+		ImGui::TableSetupColumn("类型", ImGuiTableColumnFlags_WidthFixed, 76 * scale);
 		if (showAddress)
-			ImGui::TableSetupColumn("地址", ImGuiTableColumnFlags_WidthFixed, 90 * GuiHelper::contentScale);
+			ImGui::TableSetupColumn("地址", ImGuiTableColumnFlags_WidthFixed, 90 * scale);
 		ImGui::TableSetupColumn("读取值", ImGuiTableColumnFlags_WidthStretch, 1.4f);
 		ImGui::TableSetupColumn("写入值", ImGuiTableColumnFlags_WidthStretch, 1.4f);
 		if (showSecondary)
@@ -478,12 +635,22 @@ void Gui::drawPlotTable(std::shared_ptr<Plot> plot)
 			int column = 0;
 
 			/* Name */
-			ImGui::TableSetColumnIndex(column++);
 			ImGui::PushID(key.c_str());
-			Variable::Color color = var->getColor();
-			ImGui::ColorButton("##color", ImVec4(color.r, color.g, color.b, color.a), ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoTooltip, ImVec2(10 * GuiHelper::contentScale, 10 * GuiHelper::contentScale));
-			ImGui::SameLine();
-			ImGui::TextUnformatted(key.c_str());
+			if (ImGui::TableSetColumnIndex(column++))
+			{
+				const float side = std::round(10.0f * scale);
+				const float lineHeight = ImGui::GetTextLineHeight();
+				ImGui::Dummy(ImVec2(side, lineHeight));
+				ImVec2 topLeft = ImGui::GetItemRectMin();
+				topLeft.y += std::floor((lineHeight - side) * 0.5f);
+				ImGui::GetWindowDrawList()->AddRectFilled(topLeft, ImVec2(topLeft.x + side, topLeft.y + side),
+														ImGui::GetColorU32(var->getColorU32()), 2.0f * scale);
+				ImGui::SameLine();
+				ImGui::TextUnformatted(key.c_str());
+			}
+
+			ImGui::TableSetColumnIndex(column++);
+			ImGui::TextUnformatted(var->getTypeStr().c_str());
 
 			/* Address */
 			if (showAddress)
@@ -504,19 +671,27 @@ void Gui::drawPlotTable(std::shared_ptr<Plot> plot)
 			}
 			const bool highlight = plot->isValueHighlighted(rawValue);
 			if (highlight)
-				ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, ImGui::GetColorU32(ImVec4(0.62f, 0.10f, 0.10f, 0.75f)));
-			ImGui::PushStyleColor(ImGuiCol_Text, highlight ? ImVec4(1.0f, 0.86f, 0.86f, 1.0f) : ImGui::GetStyle().Colors[ImGuiCol_Text]);
-			ImGui::Selectable(valueStr.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick);
-			ImGui::PopStyleColor();
-			if (!valueStr.empty() && var->getType() != Variable::Type::F32 && ImGui::BeginPopupContextItem("##formatMenu"))
 			{
-				int format = static_cast<int>(plot->getSeriesDisplayFormat(key));
-				if (ImGui::RadioButton("十进制", &format, 0))
-					plot->setSeriesDisplayFormat(key, Plot::displayFormat::DEC);
-				if (ImGui::RadioButton("十六进制", &format, 1))
-					plot->setSeriesDisplayFormat(key, Plot::displayFormat::HEX);
-				if (ImGui::RadioButton("二进制", &format, 2))
-					plot->setSeriesDisplayFormat(key, Plot::displayFormat::BIN);
+				const ImVec4 highlightBg = GuiHelper::lightTheme ? ImVec4(0.98f, 0.88f, 0.90f, 1.0f) : ImVec4(0.62f, 0.10f, 0.10f, 0.75f);
+				ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, ImGui::GetColorU32(highlightBg));
+				ImGui::PushStyleColor(ImGuiCol_Text, GuiHelper::lightTheme ? GuiHelper::errorTextColor() : ImVec4(1.0f, 0.86f, 0.86f, 1.0f));
+			}
+			const float textWidth = ImGui::GetContentRegionAvail().x;
+			ImGui::Selectable((valueStr + "###readValue").c_str());
+			if (highlight)
+				ImGui::PopStyleColor();
+			if (ImGui::IsItemHovered() && ImGui::CalcTextSize(valueStr.c_str()).x > textWidth)
+				ImGui::SetTooltip("%s", valueStr.c_str());
+			if (ImGui::BeginPopupContextItem("##formatMenu"))
+			{
+				using Format = Plot::displayFormat;
+				const auto current = plot->getSeriesDisplayFormat(key);
+				if (ImGui::MenuItem("十进制", nullptr, current == Format::DEC))
+					plot->setSeriesDisplayFormat(key, Format::DEC);
+				if (ImGui::MenuItem("十六进制", nullptr, current == Format::HEX))
+					plot->setSeriesDisplayFormat(key, Format::HEX);
+				if (ImGui::MenuItem("二进制", nullptr, current == Format::BIN))
+					plot->setSeriesDisplayFormat(key, Format::BIN);
 				ImGui::EndPopup();
 			}
 
@@ -616,46 +791,6 @@ void Gui::drawPlotTable(std::shared_ptr<Plot> plot)
 	plot->setIsHovered(ImGui::IsWindowHovered());
 }
 
-void Gui::handleMarkers(uint32_t id, Plot::Marker& marker, ImPlotRect plotLimits, std::function<void()> activeCallback, bool isY)
-{
-	if (marker.getState())
-	{
-		double markerPos = marker.getValue();
-		bool initialized = true;
-		if (isY)
-		{
-			if (markerPos == 0.0)
-			{
-				const double offset = (plotLimits.Y.Max - plotLimits.Y.Min) / 3.0;
-				markerPos = plotLimits.Y.Min + ((id % 2 == 0) ? offset : 2.0 * offset);
-			}
-		}
-		else
-		{
-			if (markerPos == 0.0)
-			{
-				const double offset = (plotLimits.X.Max - plotLimits.X.Min) / 3.0;
-				markerPos = plotLimits.X.Min + ((id % 2 == 0) ? offset : 2.0 * offset);
-			}
-		}
-		if (isY)
-		{
-			const ImVec4 color = (id == 2) ? ImVec4(1, 0.75f, 0.1f, 1) : ImVec4(0.4f, 0.9f, 0.4f, 1);
-			ImPlot::DragLineY(id, &markerPos, color);
-		}
-		else
-		{
-			ImPlot::DragLineX(id, &markerPos, id == 0 ? ImVec4(1, 0, 0, 1) : ImVec4(0, 1, 1, 1));
-		}
-		marker.setValue(markerPos);
-		activeCallback();
-	}
-	else
-	{
-		marker.setValue(0.0);
-	}
-}
-
 void Gui::handleDragRect(uint32_t id, Plot::DragRect& dragRect, ImPlotRect plotLimits)
 {
 	if (dragRect.getState())
@@ -672,7 +807,8 @@ void Gui::handleDragRect(uint32_t id, Plot::DragRect& dragRect, ImPlotRect plotL
 			dragRect.setValueX1(markerPosX1);
 		}
 
-		ImPlot::DragRect(id, &markerPosX0, &plotLimits.Y.Min, &markerPosX1, &plotLimits.Y.Max, ImVec4(0.15, 0.96, 0.9, 0.45), ImPlotDragToolFlags_NoFit);
+		const ImVec4 rangeColor = GuiHelper::lightTheme ? ImVec4(0.65f, 0.28f, 0.40f, 0.45f) : ImVec4(0.15f, 0.96f, 0.90f, 0.45f);
+		ImPlot::DragRect(id, &markerPosX0, &plotLimits.Y.Min, &markerPosX1, &plotLimits.Y.Max, rangeColor, ImPlotDragToolFlags_NoFit);
 		dragRect.setValueX0(markerPosX0);
 		dragRect.setValueX1(markerPosX1);
 	}

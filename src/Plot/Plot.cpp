@@ -7,7 +7,6 @@
 
 #include <bitset>
 #include <limits>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -16,6 +15,18 @@
 Plot::Plot(const std::string& name) : name(name)
 {
 	xAxisSeries.buffer = std::make_unique<ScrollingBuffer<double>>();
+}
+
+const char* Plot::typeLabel(Type type)
+{
+	switch (type)
+	{
+		case Type::CURVE: return "曲线";
+		case Type::BAR: return "柱状图";
+		case Type::TABLE: return "表格";
+		case Type::XY: return "XY 图";
+	}
+	return "";
 }
 
 void Plot::setName(const std::string& newName)
@@ -144,6 +155,9 @@ bool Plot::addTimePoint(double t)
 
 void Plot::erase()
 {
+	cursorX = {};
+	cursorY = {};
+	cursorViewportStart.reset();
 	time.erase();
 	if (xAxisSeries.buffer)
 		xAxisSeries.buffer->erase();
@@ -242,60 +256,38 @@ void Plot::setSeriesDisplayFormat(const std::string& name, displayFormat format)
 
 std::string Plot::getSeriesValueString(const std::string& name, double value)
 {
-	if (!seriesMap.at(name)->var->getIsCurrentlySampled())
+	const auto& series = *seriesMap.at(name);
+	auto* var = series.var;
+	if (!var->getIsCurrentlySampled())
 		return "-";
 
-	Variable::Type type = seriesMap.at(name)->var->getType();
-	Variable::HighLevelType highLevelType = seriesMap.at(name)->var->getHighLevelType();
-
-	if (type == Variable::Type::F32 || highLevelType == Variable::HighLevelType::SIGNEDFRAC || highLevelType == Variable::HighLevelType::UNSIGNEDFRAC)
+	const bool floatingPoint = var->getType() == Variable::Type::F32;
+	const bool fractional = var->isFractional();
+	if ((floatingPoint || fractional) && (type != Type::TABLE || series.format == displayFormat::DEC))
 	{
 		std::ostringstream ss;
 		ss << std::fixed << std::setprecision(floatPrecision) << value;
 		return ss.str();
 	}
 
-	switch (seriesMap.at(name)->format)
+	if (series.format == displayFormat::DEC)
+		return std::to_string(static_cast<int64_t>(value));
+
+	const unsigned bits = var->getSize() * 8u;
+	const uint32_t mask = std::numeric_limits<uint32_t>::max() >> (32u - bits);
+	const uint32_t encoded = (floatingPoint || fractional ? var->getRawValue() : static_cast<uint32_t>(static_cast<int64_t>(value))) & mask;
+
+	if (series.format == displayFormat::HEX)
 	{
-		case displayFormat::DEC:
-			return std::to_string(static_cast<int64_t>(value));
-		case displayFormat::HEX:
-		{
-			std::stringstream ss;
-			ss << std::hex << static_cast<int64_t>(value);
-			return std::string("0x") + ss.str();
-		}
-		case displayFormat::BIN:
-		{
-			switch (type)
-			{
-				case Variable::Type::I8:
-				case Variable::Type::U8:
-				{
-					std::bitset<8> binaryValue(value);
-					return std::string("0b") + binaryValue.to_string();
-				}
-				case Variable::Type::I16:
-				case Variable::Type::U16:
-				{
-					std::bitset<16> binaryValue(value);
-					return std::string("0b") + binaryValue.to_string();
-				}
-				case Variable::Type::I32:
-				case Variable::Type::U32:
-				{
-					std::bitset<32> binaryValue(value);
-					return std::string("0b") + binaryValue.to_string();
-				}
-				default:
-					break;
-			}
-			break;
-		}
-		default:
-			return std::string("");
+		std::ostringstream ss;
+		ss << "0x" << std::hex;
+		if (floatingPoint)
+			ss << std::setw(bits / 4) << std::setfill('0');
+		ss << encoded;
+		return ss.str();
 	}
-	return std::string("");
+
+	return "0b" + std::bitset<32>(encoded).to_string().substr(32u - bits);
 }
 
 void Plot::setIsHovered(bool isHovered)
@@ -316,4 +308,9 @@ Variable* Plot::getXAxisVariable()
 void Plot::setXAxisVariable(Variable* var)
 {
 	xAxisSeries.var = var;
+}
+
+bool Plot::supportsCursors() const
+{
+	return type == Type::CURVE || type == Type::XY;
 }

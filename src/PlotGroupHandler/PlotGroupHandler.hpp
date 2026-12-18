@@ -119,12 +119,29 @@ class PlotGroupHandler
 		return groupMap[name];
 	}
 
+	std::string nextGroupName() const
+	{
+		for (uint32_t index = 1;; ++index)
+		{
+			auto name = "采样组" + std::to_string(index);
+			if (!checkIfGroupExists(name))
+				return name;
+		}
+	}
+
+	std::shared_ptr<PlotGroup> addDefaultGroup()
+	{
+		return addGroup(nextGroupName());
+	}
+
 	void renameGroup(const std::string& oldName, const std::string& newName)
 	{
 		auto group = groupMap.extract(oldName);
 		group.key() = newName;
 		groupMap.insert(std::move(group));
 		groupMap[newName]->setName(newName);
+		if (activeGroup == oldName)
+			activeGroup = newName;
 	}
 
 	void removeGroup(const std::string& name)
@@ -132,7 +149,7 @@ class PlotGroupHandler
 		groupMap.erase(name);
 
 		if (groupMap.size() == 0)
-			addGroup("新采样组0");
+			addDefaultGroup();
 
 		activeGroup = groupMap.begin()->first;
 	}

@@ -21,3 +21,5 @@ out/
 !third_party/GLFW/lib/windows/glfw3.dll
 !third_party/spdlog/lib/windows/libspdlog.dll
 !third_party/GDB/windows/gdb.exe
+
+/build.zip

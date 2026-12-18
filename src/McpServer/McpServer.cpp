@@ -756,18 +756,14 @@ std::string McpServer::dispatchTool(const std::string& name, const json& args, b
 		if (!plotGroupHandler->checkIfGroupExists(groupName))
 			throw std::runtime_error("Group '" + groupName + "' does not exist");
 		auto group = plotGroupHandler->getGroup(groupName);
+		const auto type = plotTypeFromString(args.value("type", "curve"));
 		std::string plotName = args.value("name", "");
 		if (plotName.empty())
-		{
-			uint32_t num = 0;
-			do
-				plotName = "新图表" + std::to_string(num++);
-			while (plotHandler->checkIfPlotExists(plotName));
-		}
+			plotName = plotHandler->nextPlotName(type);
 		if (plotHandler->checkIfPlotExists(plotName))
 			throw std::runtime_error("Plot '" + plotName + "' already exists");
 		auto plot = plotHandler->addPlot(plotName);
-		plot->setType(plotTypeFromString(args.value("type", "curve")));
+		plot->setType(type);
 		group->addPlot(plot);
 		return jsonDump({{"name", plotName}, {"group", groupName}, {"type", plotTypeToString(plot->getType())}});
 	}

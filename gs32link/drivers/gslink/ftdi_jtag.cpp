@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <cstdlib>
+#include <string_view>
 
 namespace gs32 {
 
@@ -85,6 +87,10 @@ bool D2xxApi::load(std::string& err) {
     /* 可选符号: 老版本 D2XX 没有也不影响打开 */
     SetLatencyTimer = reinterpret_cast<FT_STATUS (WINAPI*)(FT_HANDLE, unsigned char)>(
         GetProcAddress(mod, "FT_SetLatencyTimer"));
+    CreateDeviceInfoList = reinterpret_cast<decltype(CreateDeviceInfoList)>(
+        GetProcAddress(mod, "FT_CreateDeviceInfoList"));
+    GetDeviceInfoDetail = reinterpret_cast<decltype(GetDeviceInfoDetail)>(
+        GetProcAddress(mod, "FT_GetDeviceInfoDetail"));
     return true;
 }
 
@@ -131,7 +137,8 @@ bool LibftdiApi::load(std::string& err) {
     }
     /* 依赖解析不会搜 DLL 自身目录: 先把 libusb-1.0.dll 按全路径加载好,
      * 再加载 libftdi1.dll, 否则 LoadLibrary 返回 126(MOD_NOT_FOUND). */
-    if (!dir.empty()) (void)LoadLibraryA((dir + "libusb-1.0.dll").c_str());
+    if (!dir.empty() && !usbDependency)
+        usbDependency = LoadLibraryA((dir + "libusb-1.0.dll").c_str());
     if (!dir.empty()) mod = LoadLibraryA((dir + "libftdi1.dll").c_str());
     if (!mod) mod = LoadLibraryA("libftdi1.dll");
     if (!mod) {
@@ -142,7 +149,6 @@ bool LibftdiApi::load(std::string& err) {
     Entry entries[] = {
         {"ftdi_new",              (void**)&New},
         {"ftdi_free",             (void**)&Free},
-        {"ftdi_init",             (void**)&Init},
         {"ftdi_set_interface",    (void**)&SetInterface},
         {"ftdi_usb_open",         (void**)&UsbOpen},
         {"ftdi_usb_close",        (void**)&UsbClose},
@@ -163,23 +169,103 @@ bool LibftdiApi::load(std::string& err) {
             return false;
         }
     }
+    UsbOpenDesc = reinterpret_cast<decltype(UsbOpenDesc)>(GetProcAddress(mod, "ftdi_usb_open_desc"));
+    UsbFindAll = reinterpret_cast<decltype(UsbFindAll)>(GetProcAddress(mod, "ftdi_usb_find_all"));
+    UsbGetStrings = reinterpret_cast<decltype(UsbGetStrings)>(GetProcAddress(mod, "ftdi_usb_get_strings"));
+    ListFree = reinterpret_cast<decltype(ListFree)>(GetProcAddress(mod, "ftdi_list_free"));
     return true;
 }
 
-bool FtdiJtag::open(uint32_t speed_khz, const char* port, std::string& err) {
-    if (!api_.load(err)) return false;
-    bool ok = false;
-    if (port && *port) {
-        /* 按描述打开指定端口(FT_OPEN_BY_DESCRIPTION=2); 失败回退设备0 */
-        if (api_.OpenEx && api_.OpenEx((void*)port, 2, &ft_) == 0) {
-            ok = true;
-        } else {
-            logInfo("[open] FT_OpenEx(%s) failed, fallback to device 0\n", port);
+std::vector<std::string> FtdiJtag::listDeviceIds() {
+    std::vector<std::string> ids;
+    struct D2xxProbe {
+        unsigned long location;
+        std::string serial;
+    };
+    std::vector<D2xxProbe> d2xxProbes;
+    std::vector<std::string> d2xxSerials;
+    std::string error;
+    unsigned long count = 0;
+    if (api_.load(error) && api_.CreateDeviceInfoList && api_.GetDeviceInfoDetail &&
+        api_.CreateDeviceInfoList(&count) == FT_OK) {
+        for (unsigned long i = 0; i < count; ++i) {
+            unsigned long flags = 0, type = 0, id = 0, location = 0;
+            char serial[16] = {}, description[64] = {};
+            FT_HANDLE handle = nullptr;
+            if (api_.GetDeviceInfoDetail(i, &flags, &type, &id, &location,
+                                         serial, description, &handle) != FT_OK ||
+                type != 6 || id != 0x04036010u || std::string(description).ends_with(" B"))
+                continue;
+
+            // Channel A is the JTAG channel. A USB location also identifies probes with no serial.
+            std::string serialNumber(serial);
+            if (!serialNumber.empty()) {
+                std::string baseSerial = serialNumber;
+                if (baseSerial.ends_with('A'))
+                    baseSerial.pop_back();
+                d2xxSerials.push_back(baseSerial);
+            }
+            d2xxProbes.push_back({location, std::move(serialNumber)});
         }
     }
-    if (!ok && api_.Open(0, &ft_) != 0) {
-        err = "FT_Open failed: check FT2232H connected & FTDI driver installed";
-        logInfo("[open] FT_Open FAILED\n");
+
+    for (const auto& probe : d2xxProbes) {
+        const auto matches = std::count_if(d2xxProbes.begin(), d2xxProbes.end(),
+            [&](const D2xxProbe& other) { return probe.serial == other.serial; });
+        if (!probe.serial.empty() && matches == 1)
+            ids.push_back("d2xx-serial:" + probe.serial);
+        else if (probe.location)
+            ids.push_back("d2xx-location:" + std::to_string(probe.location));
+    }
+
+    if (lib_.load(error) && lib_.UsbFindAll && lib_.UsbGetStrings && lib_.ListFree && lib_.UsbOpenDesc) {
+        if (void* context = lib_.New()) {
+            FtdiDeviceList* devices = nullptr;
+            std::vector<std::string> serials;
+            if (lib_.UsbFindAll(context, &devices, 0x0403, 0x6010) > 0) {
+                for (auto* item = devices; item; item = item->next) {
+                    char serial[128] = {};
+                    if (lib_.UsbGetStrings(context, item->device, nullptr, 0, nullptr, 0,
+                                           serial, sizeof(serial)) == 0 && serial[0] &&
+                        std::find(d2xxSerials.begin(), d2xxSerials.end(), serial) == d2xxSerials.end())
+                        serials.emplace_back(serial);
+                }
+            }
+            for (const auto& serial : serials)
+                if (std::count(serials.begin(), serials.end(), serial) == 1)
+                    ids.push_back("usb-serial:" + serial);
+            if (devices)
+                lib_.ListFree(&devices);
+            lib_.Free(context);
+        }
+    }
+
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    return ids;
+}
+
+bool FtdiJtag::open(uint32_t speed_khz, const char* port, std::string& err) {
+    const std::string_view selection = port ? port : "";
+    if (selection.starts_with("usb-serial:")) {
+        err = "USB probe requires libftdi";
+        return false;
+    }
+    if (!api_.load(err)) return false;
+    FT_STATUS result;
+    if (selection.starts_with("d2xx-location:")) {
+        const auto location = std::strtoul(port + selection.find(':') + 1, nullptr, 10);
+        result = api_.OpenEx(reinterpret_cast<void*>(static_cast<uintptr_t>(location)), 4, &ft_);
+    } else if (selection.starts_with("d2xx-serial:")) {
+        result = api_.OpenEx(const_cast<char*>(port + selection.find(':') + 1), 1, &ft_);
+    } else if (!selection.empty()) {
+        result = api_.OpenEx(const_cast<char*>(port), 2, &ft_);
+    } else {
+        result = api_.Open(0, &ft_);
+    }
+    if (result != FT_OK) {
+        err = selection.empty() ? "FT_Open failed: check FT2232H & FTDI driver" : "无法打开所选 JTAG 调试器";
+        ft_ = nullptr;
         return false;
     }
     logInfo("[open] FT_Open OK (port=%s)\n", (port && *port) ? port : "0");
@@ -192,7 +278,8 @@ bool FtdiJtag::open(uint32_t speed_khz, const char* port, std::string& err) {
         api_.SetTimeouts(ft_, 2000, 2000) != FT_OK ||
         api_.SetBitMode(ft_, 0x0B, 0x02) != FT_OK) {
         err = "FTDI MPSSE init failed";
-        close();
+        api_.Close(ft_);
+        ft_ = nullptr;
         return false;
     }
     Sleep(50);
@@ -223,8 +310,6 @@ bool FtdiJtag::open(uint32_t speed_khz, const char* port, std::string& err) {
     devCloseFn_ = [this]() {
         if (ft_) api_.Close(ft_);
         ft_ = nullptr;
-        if (api_.mod) FreeLibrary(api_.mod);
-        api_.mod = nullptr;
     };
     return true;
 }
@@ -232,19 +317,22 @@ bool FtdiJtag::open(uint32_t speed_khz, const char* port, std::string& err) {
 /* 兜底后端: 设备绑定在 WinUSB(Nuclei "Hbird FTDI Driver" 等)时 D2XX 列表里
  * 根本没有这块板, FT_Open(0) 会开到别的 FTDI. libftdi 走 libusb, 能直接打开. */
 bool FtdiJtag::openLibusb(uint32_t speed_khz, const char* port, std::string& err) {
-    (void)port;
+    const std::string_view selection = port ? port : "";
+    if (!selection.empty() && !selection.starts_with("usb-serial:")) {
+        err = "所选调试器需要 D2XX";
+        return false;
+    }
     if (!lib_.load(err)) return false;
     void* ctx = lib_.New();
-    if (ctx && lib_.Init) {
-        if (lib_.Init(ctx) != 0) ctx = nullptr;   /* ftdi_new 通常已 init, 失败则放弃 */
-    }
     if (!ctx) {
         err = "libftdi: context alloc failed";
         return false;
     }
     /* FT2232H 必须先选接口 A 再 open */
     if (lib_.SetInterface) (void)lib_.SetInterface(ctx, 1 /* INTERFACE_A */);
-    if (lib_.UsbOpen(ctx, 0x0403, 0x6010) != 0) {
+    const int result = selection.empty() ? lib_.UsbOpen(ctx, 0x0403, 0x6010) :
+        (lib_.UsbOpenDesc ? lib_.UsbOpenDesc(ctx, 0x0403, 0x6010, nullptr, port + selection.find(':') + 1) : -1);
+    if (result != 0) {
         err = std::string("libftdi: 未找到 FT2232H (0x0403:0x6010), ") +
               (lib_.ErrorString ? lib_.ErrorString(ctx) : "");
         lib_.Free(ctx);
@@ -293,13 +381,16 @@ bool FtdiJtag::openLibusb(uint32_t speed_khz, const char* port, std::string& err
             lib_.Free(ftctx_);
             ftctx_ = nullptr;
         }
-        if (lib_.mod) {
-            FreeLibrary(lib_.mod);
-            lib_.mod = nullptr;
-        }
         ft_ = nullptr;
     };
     return true;
+}
+
+FtdiJtag::~FtdiJtag() {
+    close();
+    if (api_.mod) FreeLibrary(api_.mod);
+    if (lib_.mod) FreeLibrary(lib_.mod);
+    if (lib_.usbDependency) FreeLibrary(lib_.usbDependency);
 }
 
 void FtdiJtag::close() {

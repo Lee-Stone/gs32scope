@@ -23,12 +23,19 @@ namespace gs32 {
 typedef void* FT_HANDLE;
 typedef unsigned long FT_STATUS;
 
+struct FtdiDeviceList {
+    FtdiDeviceList* next;
+    void* device;
+};
+
 /* D2XX 运行时动态加载(免安装期链接) */
 struct D2xxApi {
     HMODULE mod = nullptr;
     FT_STATUS (WINAPI *Open)(int, FT_HANDLE*) = nullptr;
     FT_STATUS (WINAPI *OpenEx)(void*, unsigned long, FT_HANDLE*) = nullptr;
     FT_STATUS (WINAPI *ListDevices)(void*, void*, unsigned long) = nullptr;
+    FT_STATUS (WINAPI *CreateDeviceInfoList)(unsigned long*) = nullptr;
+    FT_STATUS (WINAPI *GetDeviceInfoDetail)(unsigned long, unsigned long*, unsigned long*, unsigned long*, unsigned long*, void*, void*, FT_HANDLE*) = nullptr;
     FT_STATUS (WINAPI *Close)(FT_HANDLE) = nullptr;
     FT_STATUS (WINAPI *Write)(FT_HANDLE, void*, unsigned long, unsigned long*) = nullptr;
     FT_STATUS (WINAPI *Read)(FT_HANDLE, void*, unsigned long, unsigned long*) = nullptr;
@@ -46,9 +53,13 @@ struct LibftdiApi {
     HMODULE mod = nullptr;
     void* (*New)(void) = nullptr;
     void  (*Free)(void*) = nullptr;
-    int   (*Init)(void*) = nullptr;
+    HMODULE usbDependency = nullptr;
     int   (*SetInterface)(void*, int) = nullptr;
     int   (*UsbOpen)(void*, int, int) = nullptr;
+    int   (*UsbOpenDesc)(void*, int, int, const char*, const char*) = nullptr;
+    int   (*UsbFindAll)(void*, FtdiDeviceList**, int, int) = nullptr;
+    int   (*UsbGetStrings)(void*, void*, char*, int, char*, int, char*, int) = nullptr;
+    void  (*ListFree)(FtdiDeviceList**) = nullptr;
     int   (*UsbClose)(void*) = nullptr;
     int   (*UsbReset)(void*) = nullptr;
     int   (*PurgeBuffers)(void*) = nullptr;
@@ -63,13 +74,15 @@ struct LibftdiApi {
 
 class FtdiJtag {
 public:
-    /* 打开指定描述的端口(port 为空/未找到时回退设备0)并完成 MPSSE 初始化 */
+    ~FtdiJtag();
+    /* 打开指定端口并完成 MPSSE 初始化。空端口允许自动选择。 */
     bool open(uint32_t speed_khz, const char* port, std::string& err);
     /* 设备绑定在 WinUSB(Hbird) 等非 FTDIBUS 驱动上时, 用 libftdi+libusb 打开 */
     bool openLibusb(uint32_t speed_khz, const char* port, std::string& err);
     bool usingLibusb() const { return libusb_; }
     /* 枚举 FTDI 设备描述(端口下拉用); false = D2XX 不可用 */
     bool listPorts(std::vector<std::string>& out);
+    std::vector<std::string> listDeviceIds();
     void close();
     bool isOpen() const { return ft_ != nullptr; }
 

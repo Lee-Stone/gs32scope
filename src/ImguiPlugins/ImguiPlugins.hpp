@@ -8,6 +8,7 @@
 namespace ImGui
 {
 bool InputText(const char* label, std::string* str, ImGuiInputTextFlags flags, ImGuiInputTextCallback callback, void* user_data);
+bool InputTextWithHint(const char* label, const char* hint, std::string* str, ImGuiInputTextFlags flags = 0, ImGuiInputTextCallback callback = nullptr, void* user_data = nullptr);
 bool SelectableInput(const char* str_id, bool selected, ImGuiSelectableFlags flags, char* buf, size_t buf_size);
 void HelpMarker(const char* desc);
 bool Combo(const char* label, int* current_item, const std::vector<std::string>& items, int height_in_items = -1);

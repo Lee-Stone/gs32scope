@@ -26,31 +26,12 @@ class SelectVariableWindow
 			ImGui::OpenPopup(popupName.c_str());
 
 		ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-		ImGui::SetNextWindowSize(ImVec2(500 * GuiHelper::contentScale, -1), ImGuiCond_Once);
+		GuiHelper::setDialogSize(440, 335);
 
 		if (ImGui::BeginPopupModal(popupName.c_str(), &show, 0))
 		{
-			const float clearW = ImGui::GetFrameHeight();
-			const float spacing = ImGui::GetStyle().ItemSpacing.x;
-			ImGui::Dummy(ImVec2(-1, 4));
 			static std::string search{};
-			ImGui::AlignTextToFramePadding();
-			ImGui::TextUnformatted("搜索");
-			ImGui::SameLine();
-
-			static bool focusSet = false;
-			if (!focusSet)
-			{
-				ImGui::SetKeyboardFocusHere();
-				focusSet = true;
-			}
-
-			ImGui::SetNextItemWidth(std::max(60.0f * GuiHelper::contentScale, ImGui::GetContentRegionAvail().x - clearW - spacing));
-			ImGui::InputText("##search", &search, 0, NULL, NULL);
-			ImGui::SameLine();
-			if (ImGui::Button("×##clear", ImVec2(clearW, clearW)))
-				search.clear();
-			ImGui::Dummy(ImVec2(-1, 4));
+			GuiHelper::searchField(search, ImGui::IsWindowAppearing());
 
 			drawTable(search);
 
@@ -77,7 +58,7 @@ class SelectVariableWindow
 	{
 		static ImGuiTableFlags flags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersOuter | ImGuiTableFlags_BordersV | ImGuiTableFlags_Resizable;
 
-		if (ImGui::BeginTable("table_scrolly", 2, flags, ImVec2(0.0f, 400 * GuiHelper::contentScale)))
+		if (ImGui::BeginTable("table_scrolly", 2, flags, ImVec2(0.0f, std::max(ImGui::GetFrameHeight(), ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing()))))
 		{
 			ImGui::TableSetupScrollFreeze(0, 1);
 			ImGui::TableSetupColumn("名称", ImGuiTableColumnFlags_None);
@@ -96,7 +77,7 @@ class SelectVariableWindow
 				const bool item_is_selected = selection->contains(name);
 
 				ImGuiSelectableFlags selectable_flags = ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowItemOverlap | ImGuiSelectableFlags_AllowDoubleClick;
-				if (ImGui::Selectable(name.c_str(), item_is_selected, selectable_flags, ImVec2(0, 12 * GuiHelper::contentScale)))
+				if (ImGui::Selectable(name.c_str(), item_is_selected, selectable_flags, ImVec2(0, ImGui::GetTextLineHeight())))
 				{
 					if (ImGui::GetIO().KeyCtrl)
 					{

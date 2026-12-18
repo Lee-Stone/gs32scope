@@ -53,13 +53,20 @@ class Gui
 	bool showPreferencesWindow = false;
 
 	/* General preferences (persisted in %APPDATA%/GS32Scope/general.ini). */
-	float uiScale_ = 1.0f;          /* 75%..200%, persisted */
+	enum class UiTheme { Light, Dark, System };
+	UiTheme uiTheme_ = UiTheme::Dark;
+	bool uiThemeApplyPending_ = false;
+	static constexpr float uiScaleBaseline_ = 1.45f;
+	static constexpr int minUiScalePercent_ = 50;
+	static constexpr int maxUiScalePercent_ = 140;
+	float uiScale_ = 1.0f;
+	int uiScalePreviewPercent_ = 100;
+	bool uiScaleApplyPending_ = false;
 	float dpiScale_ = 1.0f;
 	int   floatPrecision_ = 6;     /* 0..9, persisted */
 	bool  projectAutoSave_ = true;
 	std::string logDirectory_;
 	uint32_t sampleMemoryLimitMB_ = 1024;
-	bool  usageStatistics_ = false;
 	std::string screenshotDirectory_;
 	std::string screenshotFileName_ = "GS32Scope_screenshot";
 	bool  screenshotIncrement_ = true;
@@ -77,7 +84,8 @@ class Gui
 	std::shared_ptr<IDebugProbe> jtagProbe;
 	std::shared_ptr<IDebugProbe> debugProbeDevice;
 	std::vector<std::string> devicesList{};
-	const std::string noDevices = "未找到 JTAG 调试器";
+	void scanJtagDevices(IDebugProbe::DebugProbeSettings& settings);
+	bool drawJtagDeviceSelector(const char* id, IDebugProbe::DebugProbeSettings& settings);
 
 	std::atomic<bool>& done;
 
@@ -93,7 +101,12 @@ class Gui
 	std::shared_ptr<PlotsTree> plotsTree;
 
 	std::unique_ptr<McpServer> mcpServer;
+	ImFont* uiFont_ = nullptr;
 	ImFont* boldFont_ = nullptr;
+	bool fontsReady_ = false;
+	bool fontReloadPending_ = false;
+	bool useOpenGL3_ = true;
+	bool acqScanRequested_ = true;
 	bool dockLayoutInitialized_ = false;
 	ImGuiID mainDockSpaceId_ = 0;
 
@@ -123,6 +136,9 @@ class Gui
 	void drawPlotWindow(std::shared_ptr<Plot> plot);
 
 	void applyUiStyle();
+	void updateUiTheme();
+	void loadFonts(float fontPx);
+	void reloadFonts();
 	void loadPreferences();
 	void savePreferences();
 	std::string preferencesFilePath() const;
@@ -138,7 +154,7 @@ class Gui
 	void drawPlotBar(std::shared_ptr<Plot> plot);
 	void drawPlotTable(std::shared_ptr<Plot> plot);
 	void drawPlotXY(std::shared_ptr<Plot> plot);
-	void handleMarkers(uint32_t id, Plot::Marker& marker, ImPlotRect plotLimits, std::function<void()> activeCallback, bool isY = false);
+
 	void handleDragRect(uint32_t id, Plot::DragRect& dragRect, ImPlotRect plotLimits);
 	void dragAndDropPlot(std::shared_ptr<Plot> plot);
 

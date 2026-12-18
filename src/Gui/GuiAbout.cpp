@@ -11,9 +11,7 @@ void Gui::drawAboutWindow()
 	if (showAboutWindow)
 		ImGui::OpenPopup("关于");
 
-	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	ImGui::SetNextWindowSize(ImVec2(500 * GuiHelper::contentScale, 300 * GuiHelper::contentScale));
-	if (ImGui::BeginPopupModal("关于", &showAboutWindow, 0))
+	if (GuiHelper::beginSettingsDialog("关于", &showAboutWindow, 360))
 	{
 		GuiHelper::drawCenteredText("GS32Scope");
 		std::string line2("版本: " + std::to_string(GS32SCOPE_VERSION_MAJOR) + "." + std::to_string(GS32SCOPE_VERSION_MINOR) + "." + std::to_string(GS32SCOPE_VERSION_REVISION));
@@ -28,21 +26,13 @@ void Gui::drawAboutWindow()
 			ImGui::LogFinish();
 		}
 
-		ImGui::Dummy(ImVec2(-1, 20 * GuiHelper::contentScale));
+		ImGui::Spacing();
 		GuiHelper::drawCenteredText("GS32Scope 在线变量示波器");
-		ImGui::Dummy(ImVec2(-1, 20 * GuiHelper::contentScale));
-
 		const float buttonHeight = ImGui::GetFrameHeight();
-
-		ImGui::SetCursorPosX((ImGui::GetWindowSize().x - 320 * GuiHelper::contentScale) / 2.0f);
-
-		if (ImGui::Button("项目主页", ImVec2(155 * GuiHelper::contentScale, buttonHeight)))
-			openWebsite("https://github.com/Lee-Stone/gs32scope");
-		ImGui::SameLine();
-		if (ImGui::Button("GitHub 仓库", ImVec2(155 * GuiHelper::contentScale, buttonHeight)))
+		if (ImGui::Button("项目主页", ImVec2(-FLT_MIN, buttonHeight)))
 			openWebsite("https://github.com/Lee-Stone/gs32scope");
 
-		ImGui::SetCursorPos(ImVec2(ImGui::GetStyle().WindowPadding.x, ImGui::GetWindowSize().y - buttonHeight - ImGui::GetStyle().WindowPadding.y));
+		ImGui::Separator();
 		if (ImGui::Button("完成", ImVec2(ImGui::GetContentRegionAvail().x, buttonHeight)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
 		{
 			showAboutWindow = false;

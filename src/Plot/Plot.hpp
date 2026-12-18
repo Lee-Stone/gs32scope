@@ -1,6 +1,8 @@
 #ifndef _PLOT_HPP
 #define _PLOT_HPP
 
+#include <array>
+#include <optional>
 #include <functional>
 #include <map>
 #include <memory>
@@ -38,6 +40,8 @@ class Plot
 		TABLE = 2,
 		XY = 3
 	};
+	static constexpr std::array types{Type::CURVE, Type::BAR, Type::TABLE, Type::XY};
+	static const char* typeLabel(Type type);
 
 	enum class Domain : uint8_t
 	{
@@ -113,10 +117,10 @@ class Plot
 		double value;
 	};
 
-	Marker markerX0{};
-	Marker markerX1{};
-	Marker markerY0{};
-	Marker markerY1{};
+	bool cursorsEnabled = false;
+	std::array<std::optional<double>, 2> cursorX{};
+	std::array<std::optional<double>, 2> cursorY{};
+	std::optional<double> cursorViewportStart;
 	Marker trigger{};
 
 	/* Plot settings exposed by the 1.4-style plot properties / table view. */
@@ -164,6 +168,7 @@ class Plot
 	std::shared_ptr<Plot::Series> getSeries(const std::string& name);
 	std::map<std::string, std::shared_ptr<Plot::Series>>& getSeriesMap();
 	ScrollingBuffer<double>* getXAxisSeries();
+	bool supportsCursors() const;
 	bool removeSeries(const std::string& name);
 	bool removeAllVariables();
 	void renameSeries(const std::string& oldName, const std::string newName);

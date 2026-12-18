@@ -29,19 +29,12 @@ class VariableEditWindow
 		if (showVariableEditWindow)
 			ImGui::OpenPopup("编辑变量");
 
-		const float scale = GuiHelper::contentScale;
-		ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-		ImGui::SetNextWindowSize(ImVec2(820 * scale, 720 * scale));
-		if (ImGui::BeginPopupModal("编辑变量", &showVariableEditWindow, 0))
+		if (GuiHelper::beginSettingsDialog("编辑变量", &showVariableEditWindow, 545))
 		{
 			const float buttonHeight = ImGui::GetFrameHeight();
-			if (ImGui::BeginChild("##variableEditScroll", ImVec2(-FLT_MIN, ImGui::GetContentRegionAvail().y - buttonHeight - ImGui::GetStyle().ItemSpacing.y * 2.0f), false))
-			{
-				drawVariableEditSettings();
-			}
-			ImGui::EndChild();
+			drawVariableEditSettings();
 
-			ImGui::SetCursorPos(ImVec2(ImGui::GetStyle().WindowPadding.x, ImGui::GetWindowSize().y - buttonHeight - ImGui::GetStyle().WindowPadding.y));
+			ImGui::Separator();
 			if (ImGui::Button("完成", ImVec2(ImGui::GetContentRegionAvail().x, buttonHeight)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
 			{
 				showVariableEditWindow = false;
@@ -95,7 +88,7 @@ class VariableEditWindow
 				ImGui::SetKeyboardFocusHere(0);
 				stateChanged = false;
 			}
-			ImGui::SetNextItemWidth(360 * scale);
+			ImGui::SetNextItemWidth(-GuiHelper::formHintWidth());
 			ImGui::InputText("##name", &name, ImGuiInputTextFlags_None, NULL, NULL);
 			if (ImGui::IsItemDeactivatedAfterEdit())
 			{
@@ -111,12 +104,12 @@ class VariableEditWindow
 				editedVariable->setIsTrackedNameDifferent(selectNameManually);
 			ImGui::EndDisabled();
 			ImGui::SameLine();
-			ImGui::TextDisabled("使用不同于显示名的 ELF 符号");
+			ImGui::HelpMarker("使用不同于显示名的 ELF 符号进行采样。");
 
 			GuiHelper::formRow("采样变量:");
 			ImGui::BeginDisabled(!selectNameManually || !shouldUpdateFromElf);
 			std::string trackedVarName = selection.empty() ? editedVariable->getTrackedName() : *selection.begin();
-			ImGui::SetNextItemWidth(std::max(120 * scale, ImGui::GetContentRegionAvail().x - btnW - spacing));
+			ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - btnW - spacing - GuiHelper::formHintWidth()));
 			if (ImGui::InputText("##trackedVarName", &trackedVarName, ImGuiInputTextFlags_None, NULL, NULL) || editedVariable->getTrackedName() != trackedVarName)
 			{
 				if (variableHandler->contains(trackedVarName))
@@ -132,6 +125,8 @@ class VariableEditWindow
 			ImGui::SameLine();
 			if (ImGui::Button("选择…##tracked", ImVec2(btnW, 0)))
 				selectVariableWindow->setShowState(true);
+			ImGui::SameLine();
+			ImGui::HelpMarker("选择或输入从 *.elf 导入的变量名。");
 			ImGui::EndDisabled();
 
 			GuiHelper::formRow("从 *.elf 更新:");
@@ -141,11 +136,11 @@ class VariableEditWindow
 				editedVariable->setIsTrackedNameDifferent(false);
 			}
 			ImGui::SameLine();
-			ImGui::TextDisabled("自动同步地址和类型");
+			ImGui::HelpMarker("勾选后变量地址和类型会自动从 *.elf 更新。");
 
 			GuiHelper::formRow("地址:");
 			ImGui::BeginDisabled(shouldUpdateFromElf);
-			ImGui::SetNextItemWidth(200 * scale);
+			ImGui::SetNextItemWidth(-GuiHelper::formHintWidth());
 			if (ImGui::InputText("##address", &address, ImGuiInputTextFlags_CharsHexadecimal | ImGuiInputTextFlags_CharsUppercase, NULL, NULL))
 				editedVariable->setAddress(GuiHelper::hexStringToDecimal(address));
 			ImGui::EndDisabled();
@@ -153,7 +148,7 @@ class VariableEditWindow
 			GuiHelper::formRow("基础类型:");
 			ImGui::BeginDisabled(shouldUpdateFromElf);
 			int32_t type = static_cast<int32_t>(editedVariable->getType());
-			ImGui::SetNextItemWidth(180 * scale);
+			ImGui::SetNextItemWidth(-GuiHelper::formHintWidth());
 			if (ImGui::Combo("##varType", &type, Variable::types, IM_ARRAYSIZE(Variable::types)))
 				editedVariable->setType(static_cast<Variable::Type>(type));
 			ImGui::EndDisabled();
@@ -169,20 +164,20 @@ class VariableEditWindow
 			if (ImGui::Checkbox("##writeEnabled", &writeEnabled))
 				editedVariable->setWriteEnabled(writeEnabled);
 			ImGui::SameLine();
-			ImGui::TextDisabled("禁用后无法向该变量写入值");
+			ImGui::HelpMarker("禁用后无法向该变量写入值。");
 
 			GuiHelper::formRow("写入限制:");
 			bool writeLimits = editedVariable->getWriteLimitsEnabled();
 			if (ImGui::Checkbox("##writeLimitsEnabled", &writeLimits))
 				editedVariable->setWriteLimitsEnabled(writeLimits);
 			ImGui::SameLine();
-			ImGui::TextDisabled("拒绝范围外的写入");
+			ImGui::HelpMarker("启用后，超出指定范围的写入会被拒绝。");
 
 			ImGui::BeginDisabled(!writeLimits);
 			double limitMin = editedVariable->getWriteLimitMin();
 			double limitMax = editedVariable->getWriteLimitMax();
 			GuiHelper::formRow("最小值:");
-			ImGui::SetNextItemWidth(180 * scale);
+			ImGui::SetNextItemWidth(-GuiHelper::formHintWidth());
 			if (ImGui::InputDouble("##writeLimitMin", &limitMin, 0.0, 0.0, "%.6g"))
 			{
 				if (limitMin <= limitMax)
@@ -191,7 +186,7 @@ class VariableEditWindow
 					popup.show("错误", "最小值不能大于最大值！", 1.5f);
 			}
 			GuiHelper::formRow("最大值:");
-			ImGui::SetNextItemWidth(180 * scale);
+			ImGui::SetNextItemWidth(-GuiHelper::formHintWidth());
 			if (ImGui::InputDouble("##writeLimitMax", &limitMax, 0.0, 0.0, "%.6g"))
 			{
 				if (limitMax >= limitMin)
@@ -208,7 +203,7 @@ class VariableEditWindow
 		{
 			GuiHelper::formRow("右移位数:");
 			ImGui::BeginDisabled(isFloat);
-			ImGui::SetNextItemWidth(160 * scale);
+			ImGui::SetNextItemWidth(-GuiHelper::formHintWidth());
 			if (ImGui::InputText("##shift", &shift, ImGuiInputTextFlags_CharsDecimal, NULL, NULL))
 			{
 				uint32_t shiftDec = GuiHelper::convertStringToNumber<uint32_t>(shift);
@@ -219,14 +214,12 @@ class VariableEditWindow
 
 			GuiHelper::formRow("掩码:");
 			ImGui::BeginDisabled(isFloat);
-			ImGui::SetNextItemWidth(160 * scale);
+			ImGui::SetNextItemWidth(-GuiHelper::formHintWidth());
 			if (ImGui::InputText("##mask", &mask, ImGuiInputTextFlags_None, NULL, NULL))
 				editedVariable->setMask(GuiHelper::hexStringToDecimal(mask));
 			ImGui::EndDisabled();
-			if (isFloat)
-				ImGui::TextDisabled("浮点变量不支持后处理。");
-			else
-				ImGui::TextDisabled("采样后执行 [(value >> shift) & mask]");
+			ImGui::SameLine();
+			ImGui::HelpMarker("采样后执行 [(value >> shift) & mask]；浮点变量不支持后处理。");
 
 			GuiHelper::endForm();
 		}
@@ -237,7 +230,7 @@ class VariableEditWindow
 			GuiHelper::formRow("类型:");
 			ImGui::BeginDisabled(isFloat);
 			int32_t highLeveltype = static_cast<int32_t>(editedVariable->getHighLevelType());
-			ImGui::SetNextItemWidth(200 * scale);
+			ImGui::SetNextItemWidth(-GuiHelper::formHintWidth());
 			if (ImGui::Combo("##varHighLevelType", &highLeveltype, Variable::highLevelTypes, IM_ARRAYSIZE(Variable::highLevelTypes)))
 				editedVariable->setHighLevelType(static_cast<Variable::HighLevelType>(highLeveltype));
 			ImGui::EndDisabled();
@@ -249,7 +242,7 @@ class VariableEditWindow
 				bool shouldUpdate = false;
 
 				GuiHelper::formRow("小数位数:");
-				ImGui::SetNextItemWidth(160 * scale);
+				ImGui::SetNextItemWidth(-GuiHelper::formHintWidth());
 				if (ImGui::InputText("##fractional", &fractionalBits, ImGuiInputTextFlags_CharsDecimal, NULL, NULL))
 					shouldUpdate = true;
 
@@ -262,7 +255,7 @@ class VariableEditWindow
 					base = std::to_string(fractional.base);
 
 				GuiHelper::formRow("基准值:");
-				ImGui::SetNextItemWidth(std::max(120 * scale, ImGui::GetContentRegionAvail().x - btnW - spacing));
+				ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - btnW - spacing - GuiHelper::formHintWidth()));
 				if (ImGui::InputText("##base", &base, ImGuiInputTextFlags_None, NULL, NULL))
 					shouldUpdate = true;
 				if (fractional.baseVariable != nullptr && base != fractional.baseVariable->getName())
@@ -292,49 +285,6 @@ class VariableEditWindow
 			GuiHelper::endForm();
 		}
 
-		GuiHelper::sectionHeader("自定义枚举");
-		ImGui::TextDisabled("整数变量可配置标签/数值对；表格图读取值显示标签，写入列变为下拉选择。");
-		ImGui::Spacing();
-
-		auto& enumEntries = editedVariable->getCustomEnum();
-		int removeIndex = -1;
-		if (!enumEntries.empty())
-		{
-			const float addW = 130.0f * scale;
-			const float delW = 70.0f * scale;
-			if (ImGui::BeginTable("##enumTable", 3, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings))
-			{
-				ImGui::TableSetupColumn("##label", ImGuiTableColumnFlags_WidthStretch);
-				ImGui::TableSetupColumn("##value", ImGuiTableColumnFlags_WidthFixed, 160 * scale);
-				ImGui::TableSetupColumn("##action", ImGuiTableColumnFlags_WidthFixed, delW);
-				for (size_t i = 0; i < enumEntries.size(); i++)
-				{
-					ImGui::PushID(static_cast<int>(i));
-					ImGui::TableNextRow();
-					ImGui::TableSetColumnIndex(0);
-					ImGui::SetNextItemWidth(-FLT_MIN);
-					ImGui::InputText("##enumLabel", &enumEntries[i].label, ImGuiInputTextFlags_None, NULL, NULL);
-					ImGui::TableSetColumnIndex(1);
-					ImGui::SetNextItemWidth(-FLT_MIN);
-					ImGui::InputScalar("##enumValue", ImGuiDataType_S64, &enumEntries[i].value);
-					ImGui::TableSetColumnIndex(2);
-					if (ImGui::Button("删除##enumDel", ImVec2(delW, 0)))
-						removeIndex = static_cast<int>(i);
-					ImGui::PopID();
-				}
-				ImGui::EndTable();
-			}
-			(void)addW;
-		}
-		if (removeIndex >= 0)
-			enumEntries.erase(enumEntries.begin() + removeIndex);
-		if (ImGui::Button("添加枚举值", ImVec2(130 * scale, 0)))
-		{
-			Variable::EnumEntry entry;
-			entry.label = "枚举" + std::to_string(enumEntries.size());
-			entry.value = static_cast<int64_t>(enumEntries.size());
-			enumEntries.push_back(entry);
-		}
 	}
 
    private:

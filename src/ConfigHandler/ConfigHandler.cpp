@@ -399,6 +399,15 @@ bool ConfigHandler::readConfigFile(std::string& elfPath)
 	getValue("settings", "probe_mode", debugProbeSettings.mode);
 	getValue("settings", "probe_speed_kHz", debugProbeSettings.speedkHz);
 	debugProbeSettings.serialNumber = ini->get("settings").get("probe_SN");
+	debugProbeSettings.serialPort = ini->get("settings").get("serial_port");
+	if (ini->get("settings").has("serial_baud"))
+		getValue("settings", "serial_baud", debugProbeSettings.serialBaud);
+	if (!debugProbeSettings.serialBaud)
+		debugProbeSettings.serialBaud = 115200;
+	if (debugProbeSettings.debugProbe != IDebugProbe::Serial)
+		debugProbeSettings.debugProbe = IDebugProbe::Jtag;
+	else
+		debugProbeSettings.mode = IDebugProbe::NORMAL;
 	getValue("settings", "should_log", viewerSettings.shouldLog);
 	viewerSettings.logFilePath = ini->get("settings").get("log_directory");
 	viewerSettings.gdbCommand = ini->get("settings").get("gdb_command");
@@ -483,6 +492,8 @@ mINI::INIStructure ConfigHandler::prepareSaveConfigFile(const std::string& elfPa
 	(configIni)["settings"]["probe_mode"] = std::to_string(debugProbeSettings.mode);
 	(configIni)["settings"]["probe_speed_kHz"] = std::to_string(debugProbeSettings.speedkHz);
 	(configIni)["settings"]["probe_SN"] = debugProbeSettings.serialNumber;
+	(configIni)["settings"]["serial_port"] = debugProbeSettings.serialPort;
+	(configIni)["settings"]["serial_baud"] = std::to_string(debugProbeSettings.serialBaud);
 	(configIni)["settings"]["should_log"] = viewerSettings.shouldLog ? std::string("true") : std::string("false");
 	(configIni)["settings"]["log_directory"] = viewerSettings.logFilePath;
 	(configIni)["settings"]["gdb_command"] = viewerSettings.gdbCommand;

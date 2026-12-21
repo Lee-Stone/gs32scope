@@ -19,6 +19,7 @@ class IDebugProbe
 		NORMAL = 0,
 		HSS = 1,
 	};
+	enum Type : uint32_t { Jtag = 0, Serial = 1 };
 
 	typedef struct
 	{
@@ -27,6 +28,8 @@ class IDebugProbe
 		std::string device = "";
 		Mode mode = Mode::NORMAL;
 		uint32_t speedkHz = 4000;
+		std::string serialPort;
+		uint32_t serialBaud = 115200;
 
 	} DebugProbeSettings;
 

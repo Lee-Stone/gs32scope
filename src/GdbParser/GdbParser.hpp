@@ -35,6 +35,7 @@ class GdbParser
 	bool validateGDB();
 	bool updateVariableMap(const std::string& elfPath);
 	bool parse(const std::string& elfPath);
+	static std::optional<uint32_t> findSerialDriverAddress(const std::string& elfPath, const std::string& command);
 	std::map<std::string, VariableData> getParsedData();
 
 	void changeCurrentGDBCommand(const std::string& command);

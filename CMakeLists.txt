@@ -43,6 +43,7 @@ set(GS32_SOURCES
     src/Gui/GuiHelper.cpp
     src/ImguiPlugins/ImguiPlugins.cpp
     src/MemoryReader/Gs32JtagProbe.cpp
+    src/MemoryReader/SerialDebugProbe.cpp
     src/MovingAverage/MovingAverage.cpp
     src/McpServer/McpServer.cpp
     src/Plot/Plot.cpp
@@ -128,6 +129,12 @@ target_include_directories(GS32Scope PRIVATE
     third_party
     third_party/nlohmann
     third_party/stb)
+target_include_directories(GS32Scope PRIVATE drivers/GS32Scope)
+set_property(TARGET GS32Scope APPEND PROPERTY LINK_DEPENDS
+    ${CMAKE_SOURCE_DIR}/drivers/GS32Scope/GS32Scope.c
+    ${CMAKE_SOURCE_DIR}/drivers/GS32Scope/GS32Scope.h
+    ${CMAKE_SOURCE_DIR}/drivers/GS32Scope/GS32ScopeProtocol.h
+    ${CMAKE_SOURCE_DIR}/drivers/GS32Scope/README.md)
 
 if(WIN32)
     target_link_libraries(GS32Scope PRIVATE
@@ -152,6 +159,9 @@ if(WIN32)
             $<TARGET_FILE_DIR:GS32Scope>/fonts
         COMMAND ${CMAKE_COMMAND} -E make_directory
             $<TARGET_FILE_DIR:GS32Scope>/drivers
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            ${CMAKE_SOURCE_DIR}/drivers/GS32Scope
+            $<TARGET_FILE_DIR:GS32Scope>/drivers/GS32Scope
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             $<TARGET_FILE:gs32link_gslink>
             $<TARGET_FILE_DIR:GS32Scope>/drivers/gs32link_gslink.dll)

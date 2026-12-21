@@ -81,6 +81,12 @@ void Gui::setStatusMessage(const std::string& message, float seconds)
 
 void Gui::refreshMcpProjectInfo()
 {
+	if (serialProbe)
+	{
+		serialProbe->setElfFile(convertProjectPathToAbsolute(projectElfPath), viewerDataHandler->getSettings().gdbCommand);
+		detectedSerial.reset();
+		serialDetectionError.clear();
+	}
 	if (mcpServer)
 		mcpServer->setProjectInfo(projectConfigPath, convertProjectPathToAbsolute(projectElfPath));
 }

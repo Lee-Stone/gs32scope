@@ -11,20 +11,44 @@ std::string jtagDeviceLabel(size_t index)
 }
 }
 
-void Gui::scanJtagDevices(IDebugProbe::DebugProbeSettings& settings)
+void Gui::updateActiveProbe(const IDebugProbe::DebugProbeSettings& settings)
 {
-	devicesList = debugProbeDevice->getConnectedDevices();
-	if (!devicesList.empty() && (settings.serialNumber.empty() || settings.serialNumber == "GS32-LINK"))
-		settings.serialNumber = devicesList.front();
+	const std::shared_ptr<IDebugProbe> probe = settings.debugProbe == IDebugProbe::Serial ?
+		std::shared_ptr<IDebugProbe>(serialProbe) : jtagProbe;
+	if (probe != debugProbeDevice)
+	{
+		debugProbeDevice = probe;
+		viewerDataHandler->setDebugProbe(probe);
+	}
 }
 
-bool Gui::drawJtagDeviceSelector(const char* id, IDebugProbe::DebugProbeSettings& settings)
+void Gui::scanProbeDevices(IDebugProbe::DebugProbeSettings& settings)
 {
-	const auto current = std::find(devicesList.begin(), devicesList.end(), settings.serialNumber);
-	const auto label = current != devicesList.end() ?
-		jtagDeviceLabel(static_cast<size_t>(current - devicesList.begin())) :
-		(devicesList.empty() ? "未找到调试器" : "请选择调试器");
-	const bool unavailable = devicesList.empty();
+	if (settings.debugProbe == IDebugProbe::Serial)
+	{
+		serialPorts = serialProbe->getConnectedDevices();
+		if (settings.serialPort.empty() && serialPorts.size() == 1)
+			settings.serialPort = serialPorts.front();
+	}
+	else
+	{
+		devicesList = jtagProbe->getConnectedDevices();
+		if (!devicesList.empty() && (settings.serialNumber.empty() || settings.serialNumber == "GS32-LINK"))
+			settings.serialNumber = devicesList.front();
+	}
+}
+
+bool Gui::drawProbeDeviceSelector(const char* id, IDebugProbe::DebugProbeSettings& settings)
+{
+	const bool serial = settings.debugProbe == IDebugProbe::Serial;
+	const auto& devices = serial ? serialPorts : devicesList;
+	auto& selectedDevice = serial ? settings.serialPort : settings.serialNumber;
+	const auto current = std::find(devices.begin(), devices.end(), selectedDevice);
+	const auto labelFor = [&](size_t index) { return serial ? devices[index] : jtagDeviceLabel(index); };
+	const char* missing = serial ? "未找到串口" : "未找到调试器";
+	const bool unavailable = devices.empty();
+	const auto label = current != devices.end() ? labelFor(static_cast<size_t>(current - devices.begin())) :
+		(unavailable ? missing : (serial ? "请选择串口" : "请选择调试器"));
 	if (unavailable)
 	{
 		ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
@@ -33,19 +57,19 @@ bool Gui::drawJtagDeviceSelector(const char* id, IDebugProbe::DebugProbeSettings
 	bool changed = false;
 	if (ImGui::BeginCombo(id, label.c_str()))
 	{
-		for (size_t i = 0; i < devicesList.size(); ++i)
+		for (size_t i = 0; i < devices.size(); ++i)
 		{
-			const bool selected = devicesList[i] == settings.serialNumber;
-			if (ImGui::Selectable(jtagDeviceLabel(i).c_str(), selected))
+			const bool selected = devices[i] == selectedDevice;
+			if (ImGui::Selectable(labelFor(i).c_str(), selected))
 			{
-				settings.serialNumber = devicesList[i];
+				selectedDevice = devices[i];
 				changed = true;
 			}
 			if (selected)
 				ImGui::SetItemDefaultFocus();
 		}
 		if (unavailable)
-			ImGui::TextDisabled("未找到调试器");
+			ImGui::TextDisabled("%s", missing);
 		ImGui::EndCombo();
 	}
 	if (unavailable)
@@ -60,8 +84,8 @@ void Gui::acqusitionSettingsViewer()
 {
 	ViewerDataHandler::Settings settings = viewerDataHandler->getSettings();
 	IDebugProbe::DebugProbeSettings probeSettings = viewerDataHandler->getProbeSettings();
-	probeSettings.debugProbe = 0;
 	probeSettings.mode = IDebugProbe::Mode::NORMAL;
+	bool gdbChanged = false;
 
 	const float scale = GuiHelper::contentScale;
 	const float labelW = 190.0f;
@@ -70,7 +94,7 @@ void Gui::acqusitionSettingsViewer()
 	if (acqScanRequested_)
 	{
 		acqScanRequested_ = false;
-		scanJtagDevices(probeSettings);
+		scanProbeDevices(probeSettings);
 	}
 
 	auto rowInputWidth = [&](float reserve = 0.0f)
@@ -147,29 +171,69 @@ void Gui::acqusitionSettingsViewer()
 	if (GuiHelper::beginForm("##acqProbeForm", labelW))
 	{
 		GuiHelper::formRow("调试器:");
-		const char* debugProbes[] = {"JTAG"};
-		int32_t debugProbe = 0;
+		const char* debugProbes[] = {"JTAG", "SERIAL"};
+		int debugProbe = static_cast<int>(probeSettings.debugProbe);
 		ImGui::SetNextItemWidth(-FLT_MIN);
 		if (ImGui::Combo("##debugProbe", &debugProbe, debugProbes, IM_ARRAYSIZE(debugProbes)))
+		{
 			probeSettings.debugProbe = debugProbe;
+			scanProbeDevices(probeSettings);
+			detectedSerial.reset();
+			serialDetectionError.clear();
+		}
 
-		GuiHelper::formRow("已连接设备:");
+		const bool serial = probeSettings.debugProbe == IDebugProbe::Serial;
+		GuiHelper::formRow(serial ? "串口:" : "已连接设备:");
 		{
 			const float scanW = ImGui::GetFrameHeight();
 			ImGui::SetNextItemWidth(rowInputWidth(scanW + spacing));
-			drawJtagDeviceSelector("##debugProbeSN", probeSettings);
+			if (drawProbeDeviceSelector("##debugProbeSN", probeSettings))
+			{
+				detectedSerial.reset();
+				serialDetectionError.clear();
+			}
 			ImGui::SameLine();
 			if (GuiHelper::iconButton("##scanProbe", 0xf021))
-				scanJtagDevices(probeSettings);
+				scanProbeDevices(probeSettings);
 			if (ImGui::IsItemHovered())
-				ImGui::SetTooltip("扫描调试器");
+				ImGui::SetTooltip("%s", serial ? "扫描串口" : "扫描调试器");
 		}
 
-		GuiHelper::formRow("JTAG 速度 [kHz]:");
-		ImGui::SetNextItemWidth(rowInputWidth(helpW));
-		ImGui::InputScalar("##speed", ImGuiDataType_U32, &probeSettings.speedkHz, NULL, NULL, "%u");
-		ImGui::SameLine();
-		ImGui::HelpMarker("JTAG 调试时钟频率，默认 4000 kHz。");
+		if (serial)
+		{
+			GuiHelper::formRow("波特率:");
+			ImGui::SetNextItemWidth(rowInputWidth(helpW));
+			if (ImGui::InputScalar("##serialBaud", ImGuiDataType_U32, &probeSettings.serialBaud, nullptr, nullptr, "%u"))
+			{
+				detectedSerial.reset();
+				serialDetectionError.clear();
+			}
+			ImGui::SameLine();
+			ImGui::HelpMarker("须与板端一致，使用 8 数据位、1 停止位、无校验。");
+			GuiHelper::formRow("板端驱动:");
+			ImGui::BeginDisabled(probeSettings.serialPort.empty() || probeSettings.serialBaud == 0);
+			if (ImGui::Button("检测驱动"))
+			{
+				serialProbe->setElfFile(convertProjectPathToAbsolute(projectElfPath), settings.gdbCommand);
+				detectedSerial = serialProbe->detect(probeSettings);
+				serialDetectionError = detectedSerial ? "" : serialProbe->getLastErrorMsg();
+			}
+			ImGui::EndDisabled();
+			GuiHelper::formRow("检测状态:");
+			if (detectedSerial)
+				ImGui::Text("驱动 %u.%u，最多 %u 个变量", detectedSerial->version, detectedSerial->revision,
+							detectedSerial->maxVariables);
+			else
+				ImGui::TextWrapped("%s", serialDetectionError.empty() ? "未检测" : serialDetectionError.c_str());
+		}
+		else
+		{
+			GuiHelper::formRow("JTAG 速度 [kHz]:");
+			ImGui::SetNextItemWidth(rowInputWidth(helpW));
+			ImGui::InputScalar("##speed", ImGuiDataType_U32, &probeSettings.speedkHz, NULL, NULL, "%u");
+			ImGui::SameLine();
+			ImGui::HelpMarker("JTAG 调试时钟频率，默认 4000 kHz。");
+		}
 
 		GuiHelper::formRow("目标:");
 		ImGui::TextUnformatted("RISC-V");
@@ -208,7 +272,7 @@ void Gui::acqusitionSettingsViewer()
 	{
 		GuiHelper::formRow("GDB 命令:");
 		ImGui::SetNextItemWidth(rowInputWidth(helpW));
-		ImGui::InputText("##gdb", &settings.gdbCommand, 0, NULL, NULL);
+		gdbChanged = ImGui::InputText("##gdb", &settings.gdbCommand, 0, NULL, NULL);
 		ImGui::SameLine();
 		ImGui::HelpMarker("用于解析 *.elf 的 GDB 可执行文件。");
 
@@ -234,6 +298,8 @@ void Gui::acqusitionSettingsViewer()
 
 	viewerDataHandler->setSettings(settings);
 	viewerDataHandler->setProbeSettings(probeSettings);
-	viewerDataHandler->setDebugProbe(debugProbeDevice);
+	updateActiveProbe(probeSettings);
+	if (gdbChanged)
+		refreshMcpProjectInfo();
 	ImGui::PopStyleVar();
 }

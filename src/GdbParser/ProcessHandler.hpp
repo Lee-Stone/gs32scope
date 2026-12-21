@@ -55,6 +55,8 @@ class WindowsProcessHandler
 			fflush(pipes.first);
 		}
 
+		if (pipes.second == nullptr)
+			return result;
 		while (fgets(buffer.data(), buffer.size(), pipes.second) != nullptr)
 		{
 			result += buffer.data();

@@ -1,7 +1,8 @@
 # Build
 build/
 build-*/
-/drivers/
+/drivers/*
+!/drivers/GS32Scope/
 *.dll
 out/
 *.o

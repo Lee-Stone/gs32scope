@@ -633,10 +633,10 @@ void Gui::mainThread(std::string externalPath)
 	fileHandler->init();
 
 	jtagProbe = std::make_shared<Gs32JtagProbe>(logger);
-	debugProbeDevice = jtagProbe;
-	viewerDataHandler->setDebugProbe(debugProbeDevice);
+	serialProbe = std::make_shared<SerialDebugProbe>();
 	auto initialProbeSettings = viewerDataHandler->getProbeSettings();
-	scanJtagDevices(initialProbeSettings);
+	updateActiveProbe(initialProbeSettings);
+	scanProbeDevices(initialProbeSettings);
 	viewerDataHandler->setProbeSettings(initialProbeSettings);
 
 	if (mcpServer)
@@ -1120,8 +1120,10 @@ bool Gui::openProject(std::string externalPath)
 
 		logger->info("Project config path: {}", projectConfigPath);
 		devicesList.clear();
-		debugProbeDevice = jtagProbe;
-		viewerDataHandler->setDebugProbe(debugProbeDevice);
+		serialPorts.clear();
+		detectedSerial.reset();
+		serialDetectionError.clear();
+		updateActiveProbe(viewerDataHandler->getProbeSettings());
 		lastAutoSave_ = std::chrono::steady_clock::now();
 		refreshMcpProjectInfo();
 

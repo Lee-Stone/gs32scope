@@ -29,6 +29,10 @@ $requiredFiles = @($executable, 'glfw3.dll', 'libspdlog.dll', 'gdb.exe', 'imgui.
 $requiredFiles += $runtimeDlls
 $requiredFiles += $runtimeDlls | ForEach-Object { "drivers/$_" }
 $requiredFiles += @(
+    'drivers/GS32Scope/GS32Scope.c',
+    'drivers/GS32Scope/GS32Scope.h',
+    'drivers/GS32Scope/GS32ScopeProtocol.h',
+    'drivers/GS32Scope/README.md',
     'fonts/fontawesome/fa-solid-900.ttf',
     'fonts/fontawesome/LICENSE.txt',
     'fonts/inter/Inter_18pt-Regular.ttf',

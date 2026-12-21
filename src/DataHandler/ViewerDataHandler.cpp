@@ -53,8 +53,12 @@ std::string ViewerDataHandler::getLastReaderError() const
 		case ReaderError::EmptySampleList:
 			return "采样列表为空。请将变量添加到可见组件，确认变量能在 ELF 文件中找到且类型已知。";
 		case ReaderError::ConnectionFailed:
+			if (probeSettings.debugProbe == IDebugProbe::Serial && debugProbe)
+				return debugProbe->getLastErrorMsg();
 			return "无法连接调试器。请检查调试器连接和目标板供电，并在采集设置中确认所选设备。";
 		case ReaderError::ReadFailed:
+			if (probeSettings.debugProbe == IDebugProbe::Serial && debugProbe)
+				return debugProbe->getLastErrorMsg();
 			return "读取采样数据失败。请检查调试器和目标板连接，以及变量地址是否有效。";
 		case ReaderError::ArrayTooLarge:
 			return "数组超出采样内存上限或地址范围，请检查数组长度和采样内存设置。";

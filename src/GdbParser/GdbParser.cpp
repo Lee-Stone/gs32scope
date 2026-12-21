@@ -8,6 +8,43 @@
 
 namespace
 {
+std::string resolveGdbCommand(std::string command)
+{
+#ifdef _WIN32
+	if (command == "gdb" || command == "gdb.exe")
+	{
+		wchar_t buf[MAX_PATH] = {};
+		if (GetModuleFileNameW(nullptr, buf, MAX_PATH))
+		{
+			const auto candidate = std::filesystem::path(buf).parent_path() / "gdb.exe";
+			if (std::filesystem::exists(candidate))
+				return "\"" + candidate.string() + "\"";
+		}
+	}
+#endif
+	return command;
+}
+
+std::optional<uint32_t> addressFromGdb(const std::string& response)
+{
+	const auto resultStart = response.find('$');
+	if (resultStart == std::string::npos)
+		return std::nullopt;
+	const auto valueStart = response.find('=', resultStart);
+	if (valueStart == std::string::npos)
+		return std::nullopt;
+	const char* digits = response.data() + valueStart + 1;
+	const char* const end = response.data() + response.size();
+	while (digits < end && *digits == ' ')
+		++digits;
+	int64_t address = 0;
+	const auto parsed = std::from_chars(digits, end, address);
+	if (parsed.ec != std::errc{} || address < std::numeric_limits<int32_t>::min() ||
+		address > std::numeric_limits<uint32_t>::max())
+		return std::nullopt;
+	return static_cast<uint32_t>(address);
+}
+
 uint32_t readArrayLength(std::string_view suffix)
 {
 	if (suffix.size() < 3 || suffix.front() != '[' || suffix.back() != ']')
@@ -28,19 +65,19 @@ GdbParser::GdbParser(VariableHandler* variableHandler, spdlog::logger* logger) :
 
 void GdbParser::changeCurrentGDBCommand(const std::string& command)
 {
-	currentGDBCommand = command;
-#ifdef _WIN32
-	if (currentGDBCommand == "gdb" || currentGDBCommand == "gdb.exe")
-	{
-		wchar_t buf[MAX_PATH] = {};
-		if (GetModuleFileNameW(nullptr, buf, MAX_PATH))
-		{
-			std::filesystem::path candidate = std::filesystem::path(buf).parent_path() / "gdb.exe";
-			if (std::filesystem::exists(candidate))
-				currentGDBCommand = "\"" + candidate.string() + "\"";
-		}
-	}
-#endif
+	currentGDBCommand = resolveGdbCommand(command);
+}
+
+std::optional<uint32_t> GdbParser::findSerialDriverAddress(const std::string& elfPath, const std::string& command)
+{
+	std::error_code error;
+	if (!std::filesystem::is_regular_file(elfPath, error))
+		return std::nullopt;
+	ProcessHandler lookup;
+	const auto launch = resolveGdbCommand(command.empty() ? "gdb" : command) + " --interpreter=mi \"" + elfPath + "\"";
+	if (lookup.executeCmd(launch, "(gdb)").find("(gdb)") == std::string::npos)
+		return std::nullopt;
+	return addressFromGdb(lookup.executeCmd("p /d (unsigned int)&____serialDriverSettings\n", "(gdb)"));
 }
 
 bool GdbParser::validateGDB()

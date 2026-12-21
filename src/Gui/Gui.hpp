@@ -24,6 +24,7 @@
 #include "Plot.hpp"
 #include "PlotGroupHandler.hpp"
 #include "Popup.hpp"
+#include "SerialDebugProbe.hpp"
 #include "VariableHandler.hpp"
 #include "ViewerDataHandler.hpp"
 #include "imgui.h"
@@ -81,10 +82,15 @@ class Gui
 	ViewerDataHandler* viewerDataHandler;
 
 	std::shared_ptr<IDebugProbe> jtagProbe;
+	std::shared_ptr<SerialDebugProbe> serialProbe;
 	std::shared_ptr<IDebugProbe> debugProbeDevice;
 	std::vector<std::string> devicesList{};
-	void scanJtagDevices(IDebugProbe::DebugProbeSettings& settings);
-	bool drawJtagDeviceSelector(const char* id, IDebugProbe::DebugProbeSettings& settings);
+	std::vector<std::string> serialPorts;
+	std::optional<SerialDebugProbe::DriverInfo> detectedSerial;
+	std::string serialDetectionError;
+	void updateActiveProbe(const IDebugProbe::DebugProbeSettings& settings);
+	void scanProbeDevices(IDebugProbe::DebugProbeSettings& settings);
+	bool drawProbeDeviceSelector(const char* id, IDebugProbe::DebugProbeSettings& settings);
 
 	std::atomic<bool>& done;
 

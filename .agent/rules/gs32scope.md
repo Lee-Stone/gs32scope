@@ -6,30 +6,27 @@ description: >-
 
 # GS32Scope — Agent 项目级约束规则
 
-> 适用仓库：`gs32scope`（当前开发分支：`GS32Scope`；`main` 保留旧 Qt 历史版本）
 > 配套记忆文档：[.agent/HANDOFF.md](../HANDOFF.md)、[.agent/PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md)、[.agent/MEMORY.md](../MEMORY.md)、[.agent/TASKS.md](../TASKS.md)
 
 ## 0. 会话启动与收尾流程
 
 开始任何实质修改前：
 1. 阅读 `.agent/HANDOFF.md` 了解当前最新代码、实板状态与待办；按任务需要查阅 `.agent/PROJECT_CONTEXT.md`、`.agent/MEMORY.md`、`.agent/TASKS.md` 与根目录 `README.md`。
-2. 执行 `git branch --show-current`、`git status --short`、`git log -5 --oneline`，确认分支为 `GS32Scope` 及当前工作区状态。
+2. 执行 `git status --short` 与 `git log -5 --oneline`，确认当前工作区状态。
 
 冲突处理优先级：
 **用户在当前会话中的最新明确指令 > 本规则硬性约束 > 实际代码与构建验证事实 > 历史记忆文档。**
 
 任务完成后：
-- 如架构、关键技术事实、避坑经验或进度发生变化，同步更新 `.agent/` 下的对应记忆文档（以及本地 `.codex/` 若存在）。
+- 如架构、关键技术事实、避坑经验或进度发生变化，同步更新 `.agent/` 下的对应记忆文档。
 
 ---
 
 ## 1. 硬性约束（最高优先级）
 
-### 1.1 分支与 Git 保护
-- **所有开发仅在 `GS32Scope` 分支进行**；`main` 保存旧 Qt 版本，严禁修改、重置、强推或合并覆盖 `main`。
-- 不要将旧 `main` 分支的 Qt `app/`、`tests/`、`qmake` 或已移除的旧功能迁移回当前分支。
+### 1.1 Git 提交保护
 - **仅在用户明确要求“提交 / 推送 / commit / push”时**才执行 `git commit` / `git push`。
-- 提交信息使用英文，遵循 `feat: ...` / `fix: ...` 格式；推送前先检查远端是否有更新（`git pull --ff-only origin GS32Scope`），绝不 `push --force`。
+- 提交信息使用英文，遵循 `feat: ...` / `fix: ...` 格式；推送前先检查远端是否有更新（`git pull --ff-only`），绝不 `push --force`。
 
 ### 1.2 产品范围
 - **支持平台**：Windows x64，Dear ImGui + ImPlot 全中文桌面端，C++20。

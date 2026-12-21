@@ -1,6 +1,6 @@
 # GS32Scope — 项目架构与构建环境（PROJECT_CONTEXT.md）
 
-> 更新于 2026-12-21。分支：`GS32Scope`。与 [.agent/rules/gs32scope.md](rules/gs32scope.md)、[HANDOFF.md](HANDOFF.md)、[MEMORY.md](MEMORY.md)、[TASKS.md](TASKS.md) 配套。
+> 更新于 2026-12-21。与 [.agent/rules/gs32scope.md](rules/gs32scope.md)、[HANDOFF.md](HANDOFF.md)、[MEMORY.md](MEMORY.md)、[TASKS.md](TASKS.md) 配套。
 
 ---
 
@@ -84,19 +84,16 @@ gs32scope/
 ## 3. 编译、运行与发行打包
 
 ### 3.1 工具链
-- **编译器**：MinGW-w64 `g++` / `gcc`（本地常用 `C:/Qt/Tools/mingw1310_64/bin`，CI 使用 MSYS2 UCRT64 MinGW-w64）。
-- **CMake**：>= 3.16（本机便携版位于 `.zcode/tools/cmake/cmake/data/bin/cmake.exe`）。
+- **编译器**：MinGW-w64 `g++` / `gcc` 与 `mingw32-make`（CI 使用 MSYS2 UCRT64 MinGW-w64）。
+- **CMake**：>= 3.16。
 - **编译标志**：`-std=c++20 -Wall -Wextra -finput-charset=UTF-8 -fexec-charset=UTF-8 -Wa,-mbig-obj -static-libstdc++ -static-libgcc`。
 
 ### 3.2 本地构建命令（PowerShell）
 ```powershell
 # 构建前如 GS32Scope.exe 正在运行，需先关闭
-.\.zcode\tools\cmake\cmake\data\bin\cmake.exe -S . -B build -G "MinGW Makefiles" `
-  -DCMAKE_BUILD_TYPE=Release `
-  -DCMAKE_CXX_COMPILER=C:/Qt/Tools/mingw1310_64/bin/g++.exe `
-  -DCMAKE_C_COMPILER=C:/Qt/Tools/mingw1310_64/bin/gcc.exe `
-  -DCMAKE_MAKE_PROGRAM=C:/Qt/Tools/mingw1310_64/bin/mingw32-make.exe
-.\.zcode\tools\cmake\cmake\data\bin\cmake.exe --build build -j8
+# 若 MinGW 工具链不在 PATH 中，可通过 -DCMAKE_CXX_COMPILER / -DCMAKE_C_COMPILER / -DCMAKE_MAKE_PROGRAM 指定
+cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j8
 ```
 
 `POST_BUILD` 自动输出并校验以下运行资产至 `build/`：

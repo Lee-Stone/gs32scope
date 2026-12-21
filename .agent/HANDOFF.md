@@ -1,6 +1,6 @@
 # GS32Scope 开发交接
 
-更新于 2026-12-21。当前开发分支：`GS32Scope`（`main` 保留旧 Qt 版本，严禁改动）。
+更新于 2026-12-21。
 
 新会话接手时，先阅读本页与 [.agent/rules/gs32scope.md](rules/gs32scope.md)，再按需查阅同目录的 [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md)、[MEMORY.md](MEMORY.md) 与 [TASKS.md](TASKS.md)。如历史记录与实际代码冲突，以本页和当前源码为准。
 
@@ -17,7 +17,7 @@
 - **SERIAL 板端驱动**：源码位于 `gs32link/drivers/GS32Scope/`（`GS32Scope.c`、`GS32Scope.h`、`GS32ScopeProtocol.h`，不含单独 `README.md`）。CMake `POST_BUILD` 与 CI 打包脚本均将其复制至运行目录 `drivers/GS32Scope/`。协议 1.2 通过 ELF 中的 `____serialDriverSettings` 握手，支持批量标量读、数组分块读和受控写入，允许访问的 RAM 区间由板端工程显式注册。
 - **校验算法**：协议 1.2 校验表每项按 8 步多项式迭代生成，计算时每半字节右移 4 位（不同于标准 CRC-16/MODBUS），勿随意替换。
 - **UI 细节**：修复右上角「已连接 / 未连接」徽标随采样率字宽抖动问题（`src/Gui/Gui.cpp`），预留固定槽宽，实测 `0.00 Hz`、`100.00 Hz`、`999.99 Hz` 位置完全对齐。
-- **文档与规范**：根目录 `README.md` 已对齐官方手册结构并合入通用 GS32 串口移植章节（含轮询模式与中断模式完整例程，不绑定特定芯片型号）；用户已同步重新导出根目录 `README.pdf`；清理过时的旧 Qt `begin.rule`，改由 `.agent/` 承载项目规则与记忆文档。
+- **文档与规范**：根目录 `README.md` 已对齐官方手册结构并合入通用 GS32 串口移植章节（含轮询模式与中断模式完整例程，不绑定特定芯片型号）；已同步重新导出根目录 `README.pdf`；清理过时的 `begin.rule`，改由 `.agent/` 承载项目规则与记忆文档。
 
 ## 构建、打包与验证现状
 

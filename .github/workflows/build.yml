@@ -75,9 +75,23 @@ jobs:
           Compress-Archive -Path "$folder/*" -DestinationPath "$folder.zip"
           $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath "$folder.zip"))
           try {
-              foreach ($file in @("$env:PACKAGE_NAME.exe", 'GS32Scope用户手册.pdf')) {
-                  $entry = $archive.GetEntry($file)
-                  if (!$entry -or !$entry.Length) { throw "File missing from release ZIP: $file" }
+              $entries = @{}
+              foreach ($entry in $archive.Entries) {
+                  $entries[$entry.FullName.Replace('\', '/')] = $entry.Length
+              }
+              foreach ($file in @(
+                  "$env:PACKAGE_NAME.exe",
+                  'GS32Scope用户手册.pdf',
+                  'drivers/GS32Scope/GS32Scope.c',
+                  'drivers/GS32Scope/GS32Scope.h',
+                  'drivers/GS32Scope/GS32ScopeProtocol.h'
+              )) {
+                  if (!$entries.ContainsKey($file) -or $entries[$file] -le 0) {
+                      throw "File missing from release ZIP: $file"
+                  }
+              }
+              if ($entries.ContainsKey('drivers/GS32Scope/README.md')) {
+                  throw 'Unexpected drivers/GS32Scope/README.md in release ZIP'
               }
           } finally {
               $archive.Dispose()

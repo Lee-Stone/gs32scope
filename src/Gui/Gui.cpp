@@ -843,30 +843,33 @@ void Gui::drawMenu()
 
 	GuiHelper::pushBoldFont();
 	const ImVec2 badgeTextSize = ImGui::CalcTextSize(badgeText);
+	const float badgeMaxTextWidth = std::max(ImGui::CalcTextSize("已连接").x, ImGui::CalcTextSize("未连接").x);
 	const float badgePadX = std::round(5.0f * scale);
 	const float badgeGap = std::round(8.0f * scale);
-	const ImVec2 badgeSize(badgeTextSize.x + 2 * badgePadX, ImGui::GetFrameHeight());
-	const float groupWidth = badgeSize.x + badgeGap + rateWidth;
+	const ImVec2 badgeSize(badgeMaxTextWidth + 2 * badgePadX, ImGui::GetFrameHeight());
+	GuiHelper::popBoldFont();
+
+	const float rateMinWidth = ImGui::CalcTextSize("采样率: 99999.99 Hz").x;
+	const float rateSlotWidth = std::max(rateMinWidth, rateWidth);
+	const float groupWidth = badgeSize.x + badgeGap + rateSlotWidth;
 	const float rightEdge = ImGui::GetWindowWidth() - std::round(12.0f * scale);
 	const float groupStart = rightEdge - groupWidth;
 	if (groupStart >= ImGui::GetCursorPosX())
 	{
 		ImGui::SetCursorPosX(groupStart);
+		GuiHelper::pushBoldFont();
 		const ImVec2 badgePos = ImGui::GetCursorScreenPos();
 		const ImVec2 badgeEnd(badgePos.x + badgeSize.x, badgePos.y + badgeSize.y);
 		auto* draw = ImGui::GetWindowDrawList();
 		draw->AddRectFilled(badgePos, badgeEnd, ImGui::GetColorU32(badgeColor), 5.0f * scale);
-		draw->AddText(ImVec2(badgePos.x + badgePadX, badgePos.y + (badgeSize.y - badgeTextSize.y) * 0.5f),
+		draw->AddText(ImVec2(badgePos.x + (badgeSize.x - badgeTextSize.x) * 0.5f,
+							 badgePos.y + (badgeSize.y - badgeTextSize.y) * 0.5f),
 					  IM_COL32(255, 255, 255, 255), badgeText);
 		ImGui::Dummy(badgeSize);
 		GuiHelper::popBoldFont();
 		ImGui::SameLine(0.0f, badgeGap);
 		ImGui::AlignTextToFramePadding();
 		ImGui::TextUnformatted(rateText.c_str());
-	}
-	else
-	{
-		GuiHelper::popBoldFont();
 	}
 
 	ImGui::EndMainMenuBar();

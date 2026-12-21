@@ -666,9 +666,6 @@ void Gui::drawPlotBar(std::shared_ptr<Plot> plot)
 		if (visibleCount > 0)
 			ImPlot::SetupAxisTicks(ImAxis_X1, positions.data(), visibleCount, glabels.data());
 
-		plot->setIsHovered(ImPlot::IsPlotHovered());
-		dragAndDropPlot(plot);
-
 		const double barSize = 0.5;
 		size_t index = 0;
 		for (auto& [name, series] : seriesMap)
@@ -683,6 +680,8 @@ void Gui::drawPlotBar(std::shared_ptr<Plot> plot)
 			ImPlot::Annotation(positions[index], value / 2.0f, ImVec4(0, 0, 0, 0), ImVec2(0, -5 * GuiHelper::contentScale), true, "%s", formatDouble(value).c_str());
 			index++;
 		}
+		plot->setIsHovered(ImPlot::IsPlotHovered());
+		dragAndDropPlot(plot);
 		ImPlot::EndPlot();
 	}
 }

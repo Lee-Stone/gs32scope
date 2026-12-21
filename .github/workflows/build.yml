@@ -1,31 +1,53 @@
-name: Build GS32Scope
+name: Publish GS32Scope
+run-name: Publish GS32Scope ${{ inputs.version }}
 
 on:
   workflow_dispatch:
-  push:
-    branches: [GS32Scope]
-  pull_request:
-    branches: [GS32Scope]
+    inputs:
+      version:
+        description: 发布版本（例如 V1.0.0）
+        required: true
+        type: string
+        default: V1.0.0
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-build-${{ github.ref }}
-  cancel-in-progress: true
+  group: gs32scope-release
+  cancel-in-progress: false
 
 jobs:
   build:
-    name: Windows x64 Release
+    name: Build, package and publish Windows x64
+    if: github.ref == 'refs/heads/GS32Scope'
     runs-on: windows-2025
     timeout-minutes: 25
-    env:
-      PACKAGE_NAME: GS32Scope-windows-x64
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
           persist-credentials: false
+
+      - name: Validate release version
+        shell: pwsh
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          $version = $env:REQUESTED_VERSION.Trim()
+          if ($version -notmatch '\A[vV]?(?<number>(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))\z') {
+              throw 'Enter a version such as V1.0.0.'
+          }
+          $tag = "V$($Matches.number)"
+          $PSNativeCommandUseErrorActionPreference = $false
+          git ls-remote --exit-code --tags origin "refs/tags/$tag"
+          if ($LASTEXITCODE -eq 0) { throw "Version $tag already exists." }
+          if ($LASTEXITCODE -ne 2) { throw 'Unable to check existing release tags.' }
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+          "PACKAGE_NAME=GS32Scope $tag" >> $env:GITHUB_ENV
+          exit 0
 
       - name: Setup MSYS2 (UCRT64)
         uses: msys2/setup-msys2@v2
@@ -41,26 +63,40 @@ jobs:
         shell: msys2 {0}
         run: |
           set -euo pipefail
-          cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release "-DGS32SCOPE_RELEASE_VERSION=$RELEASE_TAG"
           cmake --build build --parallel "$(nproc)"
 
       - name: Package and smoke test
         shell: pwsh
-        run: ./.github/scripts/package-windows.ps1 -BuildDirectory build -OutputDirectory "dist/$env:PACKAGE_NAME"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = "dist/$env:PACKAGE_NAME"
+          ./.github/scripts/package-windows.ps1 -BuildDirectory build -OutputDirectory $folder -Version $env:RELEASE_TAG
+          Compress-Archive -Path "$folder/*" -DestinationPath "$folder.zip"
+          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath "$folder.zip"))
+          try {
+              foreach ($file in @("$env:PACKAGE_NAME.exe", 'GS32Scope用户手册.pdf')) {
+                  $entry = $archive.GetEntry($file)
+                  if (!$entry -or !$entry.Length) { throw "File missing from release ZIP: $file" }
+              }
+          } finally {
+              $archive.Dispose()
+          }
 
       - name: Upload artifact
         id: upload
         uses: actions/upload-artifact@v7
         with:
           name: ${{ env.PACKAGE_NAME }}
-          path: dist/${{ env.PACKAGE_NAME }}/
+          path: dist/${{ env.PACKAGE_NAME }}.zip
           if-no-files-found: error
 
-      - name: Link the package in the run summary
+      - name: Publish GitHub Release
         shell: pwsh
         env:
-          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          "## Windows x64 Release" >> $env:GITHUB_STEP_SUMMARY
-          "Commit: $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
-          "[Download $env:PACKAGE_NAME]($env:ARTIFACT_URL)" >> $env:GITHUB_STEP_SUMMARY
+          $archive = "dist/$env:PACKAGE_NAME.zip#$env:PACKAGE_NAME.zip"
+          $releaseUrl = gh release create $env:RELEASE_TAG $archive --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title $env:PACKAGE_NAME --generate-notes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "[$env:PACKAGE_NAME]($releaseUrl)" >> $env:GITHUB_STEP_SUMMARY

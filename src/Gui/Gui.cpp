@@ -27,6 +27,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
 #endif
 #include <GL/gl.h>
 
@@ -811,7 +812,23 @@ void Gui::drawMenu()
 	if (ImGui::BeginMenu("帮助"))
 	{
 		if (ImGui::MenuItem("文档"))
-			openWebsite("https://github.com/Lee-Stone/gs32scope");
+		{
+#ifdef _WIN32
+			const auto manual = exeDirectory() / L"GS32Scope用户手册.pdf";
+			SHELLEXECUTEINFOW launch = {};
+			launch.cbSize = sizeof(launch);
+			launch.fMask = SEE_MASK_FLAG_NO_UI;
+			launch.lpVerb = L"open";
+			launch.lpFile = manual.c_str();
+			launch.nShow = SW_SHOWNORMAL;
+			std::error_code error;
+			if (!std::filesystem::is_regular_file(manual, error) || !ShellExecuteExW(&launch))
+			{
+				launch.lpFile = L"https://www.gejian-semi.com/";
+				ShellExecuteExW(&launch);
+			}
+#endif
+		}
 		ImGui::EndMenu();
 	}
 

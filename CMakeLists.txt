@@ -30,7 +30,6 @@ set(GS32_SOURCES
     src/GdbParser/GdbParser.cpp
     src/Gui/Gui.cpp
     src/Gui/GuiAcqusition.cpp
-    src/Gui/GuiAbout.cpp
     src/Gui/GuiPlots.cpp
     src/Gui/GuiFeatures.cpp
     src/Gui/GuiHelper.cpp

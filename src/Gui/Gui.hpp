@@ -49,7 +49,6 @@ class Gui
 	std::string projectConfigPath;
 	std::string projectElfPath;
 	bool showAcqusitionSettingsWindow = false;
-	bool showAboutWindow = false;
 	bool showPreferencesWindow = false;
 
 	/* General preferences (persisted in %APPDATA%/GS32Scope/general.ini). */
@@ -127,7 +126,6 @@ class Gui
 	void drawAcqusitionSettingsWindow();
 	void acqusitionSettingsViewer();
 
-	void drawAboutWindow();
 	void drawPreferencesWindow();
 	void drawStatusBar();
 	void drawLeftPanel();

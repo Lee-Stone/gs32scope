@@ -38,7 +38,7 @@ class ViewerDataHandler : public DataHandlerBase
 	ViewerDataHandler(PlotGroupHandler* plotGroupHandler, VariableHandler* variableHandler, PlotHandler* plotHandler, std::atomic<bool>& done, std::mutex* mtx, spdlog::logger* logger);
 	virtual ~ViewerDataHandler();
 
-	std::string getLastReaderError() const;
+	std::string getLastReaderError() const override;
 	bool writeSeriesValue(Variable& var, double value);
 
 	IDebugProbe::DebugProbeSettings getProbeSettings() const;
@@ -71,6 +71,7 @@ class ViewerDataHandler : public DataHandlerBase
 
    private:
 	using SampleListType = std::vector<std::pair<uint32_t, uint8_t>>;
+	enum class ReaderError { None, EmptySampleList, ConnectionFailed, ReadFailed };
 
 	void updateVariables(double timestamp, const std::unordered_map<uint32_t, double>& values);
 	void dataHandler();
@@ -78,6 +79,7 @@ class ViewerDataHandler : public DataHandlerBase
 	void createSampleList();
 	void resetTriggerState();
 	void handleTrigger(double timestamp);
+	Variable* getTriggerSource(const Trigger::Settings& trigger) const;
 	void clearPlotTriggerView();
 
    private:
@@ -88,6 +90,7 @@ class ViewerDataHandler : public DataHandlerBase
 	double averageSamplingPeriod = 0.0;
 	Settings settings{};
 	std::atomic<bool> singleShot{false};
+	std::atomic<ReaderError> readerError_{ReaderError::None};
 	std::unordered_map<std::string, double> csvEntry;
 
 	SampleListType sampleList;

@@ -2,6 +2,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
 #endif
 #include <GL/gl.h>
 
@@ -15,6 +16,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cmath>
 #include <filesystem>
@@ -114,9 +117,6 @@ void Gui::drawStatusBar()
 			std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - lastStatusMessage_).count() > 4)
 			statusMessage_ = "就绪";
 
-		ImGui::AlignTextToFramePadding();
-		ImGui::TextUnformatted(statusMessage_.c_str());
-
 		const uint64_t usedBytes = viewerDataHandler->getSampleMemoryUsedBytes();
 		const uint64_t limitBytes = viewerDataHandler->getSampleMemoryLimitBytes();
 		std::string memoryText;
@@ -134,6 +134,13 @@ void Gui::drawStatusBar()
 		const float spacing = ImGui::GetStyle().ItemSpacing.x * 3.0f;
 		const float rightWidth = memWidth + mcpTextWidth + dotWidth + spacing;
 		const float startX = std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() - rightWidth - 10.0f * GuiHelper::contentScale);
+		const float messageWidth = std::max(0.0f, startX - ImGui::GetCursorPosX() - ImGui::GetStyle().ItemSpacing.x);
+		const auto messagePos = ImGui::GetCursorScreenPos();
+		const auto readerError = viewerDataHandler->getLastReaderError();
+		ImGui::PushClipRect(messagePos, ImVec2(messagePos.x + messageWidth, messagePos.y + height), true);
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextUnformatted(readerError.empty() ? statusMessage_.c_str() : readerError.c_str());
+		ImGui::PopClipRect();
 		ImGui::SameLine(startX);
 		ImGui::TextUnformatted(memoryText.c_str());
 
@@ -318,7 +325,7 @@ void Gui::drawPreferencesWindow()
 
 			GuiHelper::endForm();
 		}
-		GuiHelper::sectionHeader("变量导出");
+		GuiHelper::sectionHeader("图片导出");
 		if (GuiHelper::beginForm("##prefsExportForm", labelW))
 		{
 			GuiHelper::formRow("每次询问保存位置:");
@@ -468,9 +475,25 @@ bool Gui::savePlotsToPng()
 	glfwGetFramebufferSize(window, &fbWidth, &fbHeight);
 	if (!saveFramebufferToPng(path, fbWidth, fbHeight))
 	{
-		setStatusMessage("保存组件图片失败: " + path);
+		setStatusMessage("图片保存失败：" + path);
 		return false;
 	}
-	setStatusMessage("已保存组件图片到: " + path);
+	setStatusMessage("图片已保存到 " + path);
+	return true;
+}
+
+bool Gui::openWebsite(const char* url)
+{
+#ifdef _WIN32
+	ShellExecuteA(nullptr, "open", url, nullptr, nullptr, SW_SHOWNORMAL);
+#elif defined(__APPLE__) || defined(_UNIX)
+	const char* browser = std::getenv("BROWSER");
+	if (browser == nullptr)
+		browser = "xdg-open";
+	char command[256];
+	std::snprintf(command, sizeof(command), "%s %s", browser, url);
+#else
+#error "Your system is not supported!"
+#endif
 	return true;
 }

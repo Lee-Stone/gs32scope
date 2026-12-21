@@ -5,11 +5,17 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <unordered_set>
 
 namespace
 {
 constexpr uint32_t kMaxPointsPerBuffer = 200000;
 constexpr uint32_t kMinPointsPerBuffer = 100;
+
+bool isReadableVariable(const Variable* variable)
+{
+	return variable && variable->getType() != Variable::Type::UNKNOWN && variable->getIsFound();
+}
 } // namespace
 
 ViewerDataHandler::ViewerDataHandler(PlotGroupHandler* plotGroupHandler, VariableHandler* variableHandler, PlotHandler* plotHandler, std::atomic<bool>& done, std::mutex* mtx, spdlog::logger* logger) : DataHandlerBase(plotGroupHandler, variableHandler, plotHandler, done, mtx, logger)
@@ -37,7 +43,18 @@ bool ViewerDataHandler::writeSeriesValue(Variable& var, double value)
 
 std::string ViewerDataHandler::getLastReaderError() const
 {
-	return debugProbe->getLastErrorMsg();
+	switch (readerError_.load())
+	{
+		case ReaderError::None:
+			return {};
+		case ReaderError::EmptySampleList:
+			return "采样列表为空。请将变量添加到可见组件，确认变量能在 ELF 文件中找到且类型已知。";
+		case ReaderError::ConnectionFailed:
+			return "无法连接调试器。请检查调试器连接和目标板供电，并在采集设置中确认所选设备。";
+		case ReaderError::ReadFailed:
+			return "读取采样数据失败。请检查调试器和目标板连接，以及变量地址是否有效。";
+	}
+	return {};
 }
 
 void ViewerDataHandler::setDebugProbe(std::shared_ptr<IDebugProbe> probe)
@@ -138,6 +155,14 @@ void ViewerDataHandler::clearPlotTriggerView()
 		plot->clearTriggerView();
 }
 
+Variable* ViewerDataHandler::getTriggerSource(const Trigger::Settings& trigger) const
+{
+	if (!trigger.enabled || !variableHandler->contains(trigger.source))
+		return nullptr;
+	auto* variable = variableHandler->getVariable(trigger.source).get();
+	return isReadableVariable(variable) ? variable : nullptr;
+}
+
 void ViewerDataHandler::handleTrigger(double timestamp)
 {
 	auto group = plotGroupHandler->getActiveGroup();
@@ -149,8 +174,8 @@ void ViewerDataHandler::handleTrigger(double timestamp)
 	}
 
 	Trigger::Settings trig = group->getTrigger();
-	const bool triggerAvailable = trig.enabled && !trig.source.empty() && variableHandler->contains(trig.source);
-	if (!triggerAvailable)
+	const auto* source = getTriggerSource(trig);
+	if (!source)
 	{
 		waitingForTrigger_.store(false);
 		capturingTrigger_.store(false);
@@ -158,7 +183,7 @@ void ViewerDataHandler::handleTrigger(double timestamp)
 	}
 
 	Trigger::Runtime& runtime = triggerRuntimes_[group->getName()];
-	const double sourceValue = variableHandler->getVariable(trig.source)->getValue();
+	const double sourceValue = source->getValue();
 	const bool fired = Trigger::evaluate(trig, runtime, sourceValue, timestamp);
 
 	if (waitingForTrigger_.load())
@@ -282,17 +307,22 @@ void ViewerDataHandler::dataHandler()
 	std::chrono::time_point<std::chrono::steady_clock> start;
 	uint32_t timer = 0;
 	double lastT = 0.0;
+	bool acquisitionStarted = false;
 
 	while (!done)
 	{
-		if (viewerState == State::RUN)
+		if (!stateChangeOrdered && viewerState == State::RUN && acquisitionStarted)
 		{
 			double period = std::chrono::duration_cast<std::chrono::duration<double>>(std::chrono::steady_clock::now() - start).count();
 
 			if (probeSettings.mode == IDebugProbe::Mode::HSS)
 			{
 				if (!debugProbe->isValid())
+				{
+					readerError_ = ReaderError::ReadFailed;
 					setState(State::STOP);
+					continue;
+				}
 
 				auto maybeEntry = debugProbe->readSingleEntry();
 
@@ -317,16 +347,19 @@ void ViewerDataHandler::dataHandler()
 
 				/* sample by address in one probe transaction when supported */
 				if (!debugProbe->readMemoryBatch(sampleList, rawValues))
+				{
+					if (logger)
+						logger->error("Sample read failed: {}", debugProbe->getLastErrorMsg());
+					readerError_ = ReaderError::ReadFailed;
 					setState(State::STOP);
+					continue;
+				}
 				double timestamp = std::chrono::duration_cast<std::chrono::duration<double>>(std::chrono::steady_clock::now() - start).count();
 				updateVariables(timestamp, rawValues);
 
 				bool triggerActive = false;
 				if (auto group = plotGroupHandler->getActiveGroup())
-				{
-					const auto& trig = group->getTrigger();
-					triggerActive = trig.enabled && !trig.source.empty() && variableHandler->contains(trig.source);
-				}
+					triggerActive = getTriggerSource(group->getTrigger()) != nullptr;
 				handleTrigger(timestamp);
 				if (viewerState == State::RUN && !triggerActive && singleShot.exchange(false))
 					setState(State::STOP);
@@ -337,39 +370,52 @@ void ViewerDataHandler::dataHandler()
 				timer++;
 			}
 		}
-		else
+		else if (!stateChangeOrdered)
 			std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
 		if (stateChangeOrdered)
 		{
 			if (viewerState == State::RUN)
 			{
+				acquisitionStarted = false;
+				readerError_ = ReaderError::None;
 				createSampleList();
-				applySampleMemoryLimit();
-				prepareCSVFile();
 				resetTriggerState();
 
-				if (debugProbe->startAcqusition(probeSettings, sampleList, getEffectiveSamplingFrequencyHz()))
+				if (sampleList.empty())
+					readerError_ = ReaderError::EmptySampleList;
+				else if (!debugProbe || !debugProbe->startAcqusition(probeSettings, sampleList, getEffectiveSamplingFrequencyHz()))
+					readerError_ = ReaderError::ConnectionFailed;
+				else
 				{
+					acquisitionStarted = true;
+					applySampleMemoryLimit();
+					prepareCSVFile();
 					timer = 0;
 					lastT = 0.0;
 					start = std::chrono::steady_clock::now();
 					if (auto group = plotGroupHandler->getActiveGroup())
-					{
-						const auto& trig = group->getTrigger();
-						waitingForTrigger_.store(trig.enabled && !trig.source.empty() && variableHandler->contains(trig.source));
-					}
+						waitingForTrigger_.store(getTriggerSource(group->getTrigger()) != nullptr);
 				}
-				else
+				if (!acquisitionStarted)
+				{
+					if (logger)
+						logger->warn("{}", getLastReaderError());
+					for (auto variable : *variableHandler)
+						variable->setIsCurrentlySampled(false);
+					singleShot.store(false);
+					averageSamplingPeriod = 0.0;
 					viewerState = State::STOP;
+				}
 			}
 			else
 			{
-				debugProbe->stopAcqusition();
+				if (acquisitionStarted)
+					debugProbe->stopAcqusition();
+				acquisitionStarted = false;
 				waitingForTrigger_.store(false);
 				capturingTrigger_.store(false);
-				if (settings.shouldLog)
-					csvStreamer->finishLogging();
+				csvStreamer->finishLogging();
 			}
 			stateChangeOrdered = false;
 		}
@@ -379,72 +425,43 @@ void ViewerDataHandler::dataHandler()
 void ViewerDataHandler::createSampleList()
 {
 	sampleList.clear();
-
-	auto checkIfElementExists = [&](std::pair<uint32_t, uint8_t> newElement)
+	std::unordered_set<Variable*> includedVariables;
+	auto addSample = [&](Variable* variable)
 	{
-		return std::find_if(sampleList.begin(), sampleList.end(), [&newElement](const std::pair<uint32_t, uint8_t>& element)
-							{ return element == newElement; }) != sampleList.end();
+		while (isReadableVariable(variable) && includedVariables.insert(variable).second)
+		{
+			const auto region = std::pair{variable->getAddress(), variable->getSize()};
+			if (std::find(sampleList.begin(), sampleList.end(), region) == sampleList.end())
+				sampleList.push_back(region);
+			variable = variable->isFractional() ? variable->getFractional().baseVariable : nullptr;
+		}
 	};
 
-	for (auto& [name, plotElem] : *plotGroupHandler->getActiveGroup())
+	if (plotGroupHandler->getGroupCount() > 0)
 	{
-		auto plot = plotElem.plot;
-
-		if (!plotElem.visibility)
-			continue;
-
-		for (auto& [name, ser] : plot->getSeriesMap())
+		const auto group = plotGroupHandler->getActiveGroup();
+		for (const auto& [name, entry] : *group)
 		{
-			if (!ser->visible)
+			if (!entry.visibility || !entry.plot)
 				continue;
-
-			std::pair<uint32_t, uint8_t> newElement = {ser->var->getAddress(), ser->var->getSize()};
-
-			if (!checkIfElementExists(newElement))
-				sampleList.push_back(newElement);
-
-			Variable* maybeXAxisVariable = plot->getXAxisVariable();
-			if (plot->getType() == Plot::Type::XY && maybeXAxisVariable != nullptr)
+			for (const auto& [name, series] : entry.plot->getSeriesMap())
 			{
-				newElement = {maybeXAxisVariable->getAddress(), maybeXAxisVariable->getSize()};
-				if (!checkIfElementExists(newElement))
-					sampleList.push_back(newElement);
+				if (!series->visible || !isReadableVariable(series->var))
+					continue;
+				addSample(series->var);
+				if (entry.plot->getType() == Plot::Type::XY)
+					addSample(entry.plot->getXAxisVariable());
 			}
 		}
+		// A trigger may depend on a variable in a hidden component.
+		addSample(getTriggerSource(group->getTrigger()));
 	}
 
-	/* Trigger sources are sampled even if the trigger is configured on a hidden plot. */
-	if (auto activeGroup = plotGroupHandler->getActiveGroup())
-	{
-		const auto& trig = activeGroup->getTrigger();
-		if (trig.enabled && !trig.source.empty() && variableHandler->contains(trig.source))
-		{
-			auto var = variableHandler->getVariable(trig.source);
-			std::pair<uint32_t, uint8_t> newElement = {var->getAddress(), var->getSize()};
-			if (!checkIfElementExists(newElement))
-				sampleList.push_back(newElement);
-		}
-	}
-
-	/* additionally scan for eventual bases of fractional variables that should be sampled */
 	for (auto variable : *variableHandler)
 	{
-		if (variable->getFractional().baseVariable != nullptr)
-		{
-			auto var = variable->getFractional().baseVariable;
-			std::pair<uint32_t, uint8_t> newElement = {var->getAddress(), var->getSize()};
-
-			if (!checkIfElementExists(newElement))
-				sampleList.push_back(newElement);
-		}
-	}
-
-	/* mark actively sampled varaibles */
-	for (auto variable : *variableHandler)
-	{
-		variable->setIsCurrentlySampled(false);
-		if (std::find(sampleList.begin(), sampleList.end(), std::pair<uint32_t, uint8_t>(variable->getAddress(), variable->getSize())) != sampleList.end())
-			variable->setIsCurrentlySampled(true);
+		const auto region = std::pair{variable->getAddress(), variable->getSize()};
+		variable->setIsCurrentlySampled(isReadableVariable(variable.get()) &&
+									   std::find(sampleList.begin(), sampleList.end(), region) != sampleList.end());
 	}
 }
 

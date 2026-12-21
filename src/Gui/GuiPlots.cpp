@@ -331,7 +331,13 @@ void Gui::drawPlotWindow(std::shared_ptr<Plot> plot)
 	plotClass.DockNodeFlagsOverrideSet = ImGuiDockNodeFlags_NoWindowMenuButton | ImGuiDockNodeFlags_NoCloseButton;
 	ImGui::SetNextWindowClass(&plotClass);
 	bool open = true;
-	if (ImGui::Begin(windowName.c_str(), &open))
+	const bool isTable = plot->getType() == Plot::Type::TABLE;
+	if (isTable)
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+	const bool visible = ImGui::Begin(windowName.c_str(), &open);
+	if (isTable)
+		ImGui::PopStyleVar();
+	if (visible)
 	{
 		GuiHelper::drawDockFrame();
 		if (firstTime)
@@ -605,8 +611,9 @@ void Gui::drawPlotTable(std::shared_ptr<Plot> plot)
 	const bool showAddress = plot->addressColumnEnabled;
 	const bool showSecondary = plot->secondaryWriteEnabled;
 	const int columnCount = 4 + (showAddress ? 1 : 0) + (showSecondary ? 1 : 0);
-	const ImGuiTableFlags flags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersOuter |
-								  ImGuiTableFlags_BordersV | ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchProp |
+	const ImGuiTableFlags flags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_PadOuterX |
+								  ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_NoBordersInBody |
+								  ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchProp |
 								  ImGuiTableFlags_NoSavedSettings;
 
 	ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2.0f * scale, 0.0f));
@@ -621,7 +628,16 @@ void Gui::drawPlotTable(std::shared_ptr<Plot> plot)
 		ImGui::TableSetupColumn("写入值", ImGuiTableColumnFlags_WidthStretch, 1.4f);
 		if (showSecondary)
 			ImGui::TableSetupColumn("备用写入", ImGuiTableColumnFlags_WidthStretch, 1.4f);
-		ImGui::TableHeadersRow();
+		ImGui::TableNextRow(ImGuiTableRowFlags_Headers, ImGui::GetTextLineHeightWithSpacing());
+		for (int index = 0; index < columnCount; ++index)
+		{
+			if (!ImGui::TableSetColumnIndex(index))
+				continue;
+			const char* label = ImGui::TableGetColumnName(index);
+			const float space = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(label).x;
+			ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, std::floor(space * 0.5f)));
+			ImGui::TableHeader(label);
+		}
 
 		const bool running = viewerDataHandler->getState() == DataHandlerBase::State::RUN;
 

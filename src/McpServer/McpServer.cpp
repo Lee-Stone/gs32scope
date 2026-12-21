@@ -552,7 +552,11 @@ std::string McpServer::dispatchTool(const std::string& name, const json& args, b
 			viewerDataHandler->setSingleShot(args.value("single", 0) != 0);
 			viewerDataHandler->setState(DataHandlerBase::State::RUN);
 		}
-		return jsonDump({{"started", true}, {"state", getStatusState()}});
+		const auto state = getStatusState();
+		const auto error = viewerDataHandler->getLastReaderError();
+		if (state == "STOP" && !error.empty())
+			return jsonDump({{"started", false}, {"state", state}, {"error", error}});
+		return jsonDump({{"started", true}, {"state", state}});
 	}
 	if (name == "stop_acquisition")
 	{

@@ -721,7 +721,6 @@ void Gui::mainThread(std::string externalPath)
 		glfwSetWindowShouldClose(window, done);
 		checkShortcuts();
 
-		drawAboutWindow();
 		drawPreferencesWindow();
 		drawLeftPanel();
 		drawPlotWindows();
@@ -791,7 +790,7 @@ void Gui::drawMenu()
 		if (ImGui::MenuItem("另存为…"))
 			saveProjectAs();
 
-		if (ImGui::MenuItem("保存组件为 PNG", "Ctrl+P", false, plotHandler->getPlotsCount() > 0))
+		if (ImGui::MenuItem("保存图片", "Ctrl+P", false, plotHandler->getPlotsCount() > 0))
 			savePlotsToPng();
 
 		if (ImGui::MenuItem("退出"))
@@ -813,8 +812,6 @@ void Gui::drawMenu()
 	{
 		if (ImGui::MenuItem("文档"))
 			openWebsite("https://github.com/Lee-Stone/gs32scope");
-		if (ImGui::MenuItem("关于", NULL, &showAboutWindow, true))
-			;
 		ImGui::EndMenu();
 	}
 
@@ -904,7 +901,7 @@ void Gui::drawStartButton(DataHandlerBase* activeDataHandler)
 			runLabel = "采样中";
 	}
 	else
-		runLabel = "已停止";
+		runLabel = readerError.empty() ? "已停止" : "错误";
 	const bool useWhiteText = GuiHelper::lightTheme && (state == DataHandlerBase::State::RUN || !readerError.empty());
 	if (useWhiteText)
 		ImGui::PushStyleColor(ImGuiCol_Text, GuiHelper::white);
@@ -915,7 +912,18 @@ void Gui::drawStartButton(DataHandlerBase* activeDataHandler)
 	if (useWhiteText)
 		ImGui::PopStyleColor();
 	if (ImGui::IsItemHovered())
-		ImGui::SetTooltip("%s", readerError.empty() ? (state == DataHandlerBase::State::RUN ? "停止采集（空格）" : "开始采集（空格）") : readerError.c_str());
+	{
+		if (readerError.empty())
+			ImGui::SetTooltip("%s", state == DataHandlerBase::State::RUN ? "停止采集（空格）" : "开始采集（空格）");
+		else
+		{
+			ImGui::BeginTooltip();
+			ImGui::PushTextWrapPos(ImGui::GetFontSize() * 34.0f);
+			ImGui::TextUnformatted(readerError.c_str());
+			ImGui::PopTextWrapPos();
+			ImGui::EndTooltip();
+		}
+	}
 	if (startClicked)
 	{
 		if (state == DataHandlerBase::State::STOP)

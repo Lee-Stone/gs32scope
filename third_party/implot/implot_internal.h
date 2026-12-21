@@ -665,6 +665,7 @@ struct ImPlotAxis
     bool                 Enabled;
     bool                 Vertical;
     bool                 FitThisFrame;
+    bool                 AutoFitPaused;
     bool                 HasRange;
     bool                 HasFormatSpec;
     bool                 ShowDefaultTicks;
@@ -694,7 +695,7 @@ struct ImPlotAxis
         Formatter        = NULL;
         FormatterData    = NULL;
         Locator          = NULL;
-        Enabled          = Hovered = Held = FitThisFrame = HasRange = HasFormatSpec = false;
+        Enabled          = Hovered = Held = FitThisFrame = AutoFitPaused = HasRange = HasFormatSpec = false;
         ShowDefaultTicks = true;
     }
 
@@ -710,6 +711,7 @@ struct ImPlotAxis
         Locator          = NULL;
         ShowDefaultTicks = true;
         FitThisFrame     = false;
+        AutoFitPaused    = false;
         FitExtents.Min   = HUGE_VAL;
         FitExtents.Max   = -HUGE_VAL;
         OrthoAxis        = NULL;
@@ -880,7 +882,7 @@ struct ImPlotAxis
     inline bool IsOpposite()        const { return ImHasFlag(Flags, ImPlotAxisFlags_Opposite);                                               }
     inline bool IsInverted()        const { return ImHasFlag(Flags, ImPlotAxisFlags_Invert);                                                 }
     inline bool IsForeground()      const { return ImHasFlag(Flags, ImPlotAxisFlags_Foreground);                                             }
-    inline bool IsAutoFitting()     const { return ImHasFlag(Flags, ImPlotAxisFlags_AutoFit);                                                }
+    inline bool IsAutoFitting()     const { return !AutoFitPaused && ImHasFlag(Flags, ImPlotAxisFlags_AutoFit);                              }
     inline bool CanInitFit()        const { return !ImHasFlag(Flags, ImPlotAxisFlags_NoInitialFit) && !HasRange && !LinkedMin && !LinkedMax; }
     inline bool IsRangeLocked()     const { return HasRange && RangeCond == ImPlotCond_Always;                                               }
     inline bool IsLockedMin()       const { return !Enabled || IsRangeLocked() || ImHasFlag(Flags, ImPlotAxisFlags_LockMin);                 }

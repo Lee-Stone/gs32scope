@@ -135,7 +135,8 @@ class Plot
 	uint32_t samplingRateLimit = 0;          /* 0 = Max, otherwise Hz */
 
 	/* Live view / cursor options. */
-	bool xAutoFollow = false;
+	bool xAutoFollow = false; /* Curve: use the configured time span while following */
+	bool followTime = true;   /* Curve: scroll without changing the current span */
 	bool xAutoFit = false;     /* XY: continuous auto fit */
 	bool xShowLabel = true;
 	CursorMode cursorMode = CursorMode::X_ONLY;

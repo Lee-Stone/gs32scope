@@ -791,7 +791,7 @@ void Gui::drawMenu()
 		if (ImGui::MenuItem("另存为…"))
 			saveProjectAs();
 
-		if (ImGui::MenuItem("保存图片", "Ctrl+P", false, plotHandler->getPlotsCount() > 0))
+		if (ImGui::MenuItem("导出图片", "Ctrl+P", false, plotHandler->getPlotsCount() > 0))
 			savePlotsToPng();
 
 		if (ImGui::MenuItem("退出"))

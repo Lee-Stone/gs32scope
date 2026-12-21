@@ -169,6 +169,7 @@ bool Plot::addTimePoint(double t)
 
 void Plot::erase()
 {
+	followTime = true;
 	cursorX = {};
 	cursorY = {};
 	cursorViewportStart.reset();

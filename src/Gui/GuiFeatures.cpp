@@ -476,10 +476,10 @@ bool Gui::savePlotsToPng()
 	glfwGetFramebufferSize(window, &fbWidth, &fbHeight);
 	if (!saveFramebufferToPng(path, fbWidth, fbHeight))
 	{
-		setStatusMessage("图片保存失败：" + path);
+		setStatusMessage("图片导出失败：" + path);
 		return false;
 	}
-	setStatusMessage("图片已保存到 " + path);
+	setStatusMessage("图片已导出到 " + path);
 	return true;
 }
 

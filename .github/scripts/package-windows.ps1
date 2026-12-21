@@ -56,7 +56,7 @@ foreach ($relativePath in $requiredFiles) {
     New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $build $relativePath) -Destination $destination
 }
-Copy-Item -LiteralPath (Join-Path $repo 'LICENSE'), (Join-Path $repo 'READM.md') -Destination $package
+Copy-Item -LiteralPath (Join-Path $repo 'LICENSE'), (Join-Path $repo 'README.md') -Destination $package
 Copy-Item -LiteralPath (Join-Path $repo 'images') -Destination $package -Recurse
 Copy-Item -LiteralPath $manualSource -Destination (Join-Path $package $manualName)
 

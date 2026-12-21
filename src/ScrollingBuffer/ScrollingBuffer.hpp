@@ -41,8 +41,9 @@ class ScrollingBuffer
 	void copyData()
 	{
 		std::lock_guard<std::mutex> lock(mtx);
-		if (!data.empty())
-			std::memcpy(dataCopy.data(), data.data(), maxSize * sizeof(data[0]));
+		const uint32_t size = isFull ? maxSize : offset;
+		if (size > 0)
+			std::memcpy(dataCopy.data(), data.data(), size * sizeof(data[0]));
 	}
 
 	T* getFirstElementCopy() const

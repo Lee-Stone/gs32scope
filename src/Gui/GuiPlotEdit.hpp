@@ -255,7 +255,7 @@ class PlotEditWindow
 			GuiHelper::formRow("数组显示:");
 			ImGui::Checkbox("##arrayDisplay", &draft.arrayDisplay);
 			ImGui::SameLine();
-			ImGui::HelpMarker("勾选并完成后清空原有变量，X 轴为下标，Y 轴为元素值，仅重启或单次采样时更新。");
+			ImGui::HelpMarker("勾选后清空原有变量，只能导入数组变量，X轴为数组下标，Y轴为数组元素值，仅重启连续采样或单次采样时更新");
 
 			GuiHelper::formRow("连接数据点:");
 			ImGui::Checkbox("##connectPoints", &draft.connectPoints);

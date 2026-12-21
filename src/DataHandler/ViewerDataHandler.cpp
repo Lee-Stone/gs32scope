@@ -271,16 +271,18 @@ void ViewerDataHandler::updateVariables(double timestamp, const std::unordered_m
 	/* get raw values and put them into variables based on addresses */
 	for (std::shared_ptr<Variable> var : *variableHandler)
 	{
-		uint32_t address = var->getAddress();
-		if (values.contains(address))
-			var->setRawValue(values.at(address));
+		if (const auto raw = values.find(var->getAddress()); raw != values.end())
+			var->setRawValue(raw->second);
 	}
 
-	for (std::shared_ptr<Variable> var : *variableHandler)
+	const bool shouldLog = settings.shouldLog;
+	for (const auto& var : *variableHandler)
 	{
-		uint32_t address = var->getAddress();
-		if (values.contains(address))
-			csvEntry[var->getName()] = var->transformToDouble();
+		if (!values.contains(var->getAddress()))
+			continue;
+		const double value = var->transformToDouble();
+		if (shouldLog)
+			csvEntry[var->getName()] = value;
 	}
 
 	const uint32_t effectiveHz = getEffectiveSamplingFrequencyHz();
@@ -304,17 +306,19 @@ void ViewerDataHandler::updateVariables(double timestamp, const std::unordered_m
 		plot->addTimePoint(timestamp);
 	}
 
-	if (settings.shouldLog)
+	if (shouldLog)
 		csvStreamer->writeLine(timestamp, csvEntry);
 }
 
 void ViewerDataHandler::dataHandler()
 {
-	std::chrono::time_point<std::chrono::steady_clock> start;
-	uint32_t timer = 0;
+	using Clock = std::chrono::steady_clock;
+	Clock::time_point start, nextSampleAt;
 	double lastT = 0.0;
+	bool haveSample = false;
 	bool acquisitionStarted = false;
 	std::vector<ArrayCapture> pendingArrays;
+	std::unordered_map<uint32_t, double> rawValues;
 
 	while (!done)
 	{
@@ -331,7 +335,7 @@ void ViewerDataHandler::dataHandler()
 				}
 				else if (sampleList.empty() && singleShot.exchange(false))
 					setState(State::STOP);
-				start = std::chrono::steady_clock::now();
+				start = nextSampleAt = Clock::now();
 				continue;
 			}
 			if (sampleList.empty())
@@ -339,8 +343,6 @@ void ViewerDataHandler::dataHandler()
 				std::this_thread::sleep_for(std::chrono::milliseconds(20));
 				continue;
 			}
-			double period = std::chrono::duration_cast<std::chrono::duration<double>>(std::chrono::steady_clock::now() - start).count();
-
 			if (probeSettings.mode == IDebugProbe::Mode::HSS)
 			{
 				if (!debugProbe->isValid())
@@ -362,14 +364,21 @@ void ViewerDataHandler::dataHandler()
 					setState(State::STOP);
 
 				/* filter sampling frequency */
-				averageSamplingPeriod = samplingPeriodFilter.filter((period - lastT));
-				lastT = period;
-				timer++;
+				const double elapsed = std::chrono::duration<double>(Clock::now() - start).count();
+				if (haveSample)
+					averageSamplingPeriod = samplingPeriodFilter.filter(elapsed - lastT);
+				lastT = elapsed;
+				haveSample = true;
 			}
 
-			else if (period > ((1.0 / getEffectiveSamplingFrequencyHz()) * timer))
+			else if (const auto readStarted = Clock::now(); readStarted >= nextSampleAt)
 			{
-				std::unordered_map<uint32_t, double> rawValues;
+				const auto interval = std::chrono::duration_cast<Clock::duration>(
+					std::chrono::duration<double>(1.0 / getEffectiveSamplingFrequencyHz()));
+				nextSampleAt += interval;
+				// After a late transfer or scheduler stall, do not poll again in a catch-up burst.
+				if (nextSampleAt - readStarted < interval * 3 / 4)
+					nextSampleAt = readStarted + interval;
 
 				/* sample by address in one probe transaction when supported */
 				if (!debugProbe->readMemoryBatch(sampleList, rawValues))
@@ -380,7 +389,15 @@ void ViewerDataHandler::dataHandler()
 					setState(State::STOP);
 					continue;
 				}
-				double timestamp = std::chrono::duration_cast<std::chrono::duration<double>>(std::chrono::steady_clock::now() - start).count();
+				const auto readFinished = Clock::now();
+				if (!haveSample)
+				{
+					// The driver's first read can include probe diagnostics.
+					start = readFinished;
+					nextSampleAt = start + interval;
+				}
+				const auto sampleTime = haveSample ? readStarted + (readFinished - readStarted) / 2 : start;
+				const double timestamp = std::chrono::duration<double>(sampleTime - start).count();
 				updateVariables(timestamp, rawValues);
 
 				bool triggerActive = false;
@@ -391,9 +408,10 @@ void ViewerDataHandler::dataHandler()
 					setState(State::STOP);
 
 				/* filter sampling frequency */
-				averageSamplingPeriod = samplingPeriodFilter.filter((period - lastT));
-				lastT = period;
-				timer++;
+				if (haveSample)
+					averageSamplingPeriod = samplingPeriodFilter.filter(timestamp - lastT);
+				lastT = timestamp;
+				haveSample = true;
 			}
 		}
 		else if (!stateChangeOrdered)
@@ -422,10 +440,13 @@ void ViewerDataHandler::dataHandler()
 					applySampleMemoryLimit();
 					if (!sampleList.empty())
 						prepareCSVFile();
-					timer = 0;
 					lastT = 0.0;
+					haveSample = false;
+					rawValues.clear();
+					rawValues.reserve(sampleList.size());
+					samplingPeriodFilter = MovingAverage{1000};
 					averageSamplingPeriod = 0.0;
-					start = std::chrono::steady_clock::now();
+					start = nextSampleAt = Clock::now();
 					if (auto group = plotGroupHandler->getActiveGroup())
 						waitingForTrigger_.store(getTriggerSource(group->getTrigger()) != nullptr);
 				}

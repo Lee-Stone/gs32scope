@@ -22,7 +22,7 @@ ImPlotAxisFlags autoFitFlag(bool enabled)
 
 void rememberAxisAutoFit(ImPlotAxis& axis, bool& enabled)
 {
-	enabled = axis.IsAutoFitting();
+	enabled = (axis.Flags & ImPlotAxisFlags_AutoFit) != 0;
 	axis.PreviousFlags = (axis.PreviousFlags & ~ImPlotAxisFlags_AutoFit) | autoFitFlag(enabled);
 }
 
@@ -413,31 +413,50 @@ void Gui::drawPlotCurve(std::shared_ptr<Plot> plot)
 		const ImGuiIO& io = ImGui::GetIO();
 		auto* plotState = ImPlot::GetCurrentPlot();
 
-		/* Scrolling during acquisition releases the time-axis lock. */
-		if (running && io.MouseWheel != 0.0f && ImGui::IsWindowHovered() &&
-			plotState->PlotRect.Contains(io.MousePos))
-			plot->xAutoFollow = false;
+		auto& xAxis = plotState->Axes[ImAxis_X1];
+		auto& yAxis = plotState->Axes[ImAxis_Y1];
+		const bool overPlot = ImGui::IsWindowHovered() && plotState->PlotRect.Contains(io.MousePos);
+		const bool overAxes = ImGui::IsWindowHovered() &&
+			(xAxis.HoverRect.Contains(io.MousePos) || yAxis.HoverRect.Contains(io.MousePos));
+		const bool resume = running && overPlot && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+		if (resume)
+			plot->followTime = true;
+		else if (running && (overPlot || overAxes) &&
+				 (io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f ||
+				  ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+				  ImGui::IsMouseClicked(ImGuiMouseButton_Middle)))
+			plot->followTime = false;
+		const bool following = running && plot->followTime;
 
 		ImPlot::SetupAxis(ImAxis_X1, "时间 [s]", autoFitFlag(plot->xAutoFollow) |
 						  (plot->xShowLabel ? ImPlotAxisFlags_None : ImPlotAxisFlags_NoLabel));
 		ImPlot::SetupAxis(ImAxis_Y1, nullptr, autoFitFlag(plot->yAutoFit && !plot->yManualLimits));
+		xAxis.AutoFitPaused = yAxis.AutoFitPaused = !following;
 
-		if (plot->pendingTriggerView)
+		const double viewportWidth = viewerDataHandler->getEffectiveViewportWidthMs() / 1000.0;
+		if (!plotState->Initialized)
 		{
-			ImPlot::SetupAxisLimits(ImAxis_X1, plot->triggerViewStart, plot->triggerViewEnd, ImPlotCond_Always);
-			plot->pendingTriggerView = false;
-		}
-		else if (running && plot->xAutoFollow)
-		{
-			const double viewportWidth = viewerDataHandler->getEffectiveViewportWidthMs() / 1000.0;
-			const double maxX = std::max(viewportWidth, latestTime);
-			const double minX = latestTime < viewportWidth ? 0.0 : maxX - viewportWidth;
-			ImPlot::SetupAxisLimits(ImAxis_X1, minX, maxX, ImPlotCond_Always);
-		}
-		else if (size == 0)
-		{
-			ImPlot::SetupAxisLimits(ImAxis_X1, 0.0, 1.0, ImPlotCond_Once);
+			ImPlot::SetupAxisLimits(ImAxis_X1, 0.0, viewportWidth, ImPlotCond_Once);
 			ImPlot::SetupAxisLimits(ImAxis_Y1, 0.0, 1.0, ImPlotCond_Once);
+		}
+
+		std::optional<ImPlotRange> triggerView;
+		std::optional<double> triggerTime;
+		{
+			std::lock_guard lock(*mtx);
+			if (plot->pendingTriggerView && plot->followTime)
+				triggerView.emplace(plot->triggerViewStart, plot->triggerViewEnd);
+			plot->pendingTriggerView = false;
+			if (plot->hasTriggerTime)
+				triggerTime = plot->triggerTime;
+		}
+		if (triggerView)
+			ImPlot::SetupAxisLimits(ImAxis_X1, triggerView->Min, triggerView->Max, ImPlotCond_Always);
+		else if (following && size > 0)
+		{
+			const double width = plot->xAutoFollow ? viewportWidth : xAxis.Range.Size();
+			const double maxX = std::max(width, latestTime);
+			ImPlot::SetupAxisLimits(ImAxis_X1, maxX - width, maxX, ImPlotCond_Always);
 		}
 
 		if (plot->yManualLimits)
@@ -447,7 +466,7 @@ void Gui::drawPlotCurve(std::shared_ptr<Plot> plot)
 			ensureDecreasingRange(yMin, yMax);
 			ImPlot::SetupAxisLimits(ImAxis_Y1, yMin, yMax, ImPlotCond_Always);
 		}
-		else if (!plot->yAutoFit && plot->yAutoFitOnce && plot->pendingYFitOnce)
+		else if (following && size > 0 && !plot->yAutoFit && plot->yAutoFitOnce && plot->pendingYFitOnce)
 		{
 			double dataMin = std::numeric_limits<double>::max();
 			double dataMax = std::numeric_limits<double>::lowest();
@@ -471,14 +490,22 @@ void Gui::drawPlotCurve(std::shared_ptr<Plot> plot)
 			plot->pendingYFitOnce = false;
 		}
 
-		if (plot->hasTriggerTime)
-			ImPlot::TagX(plot->triggerTime, GuiHelper::orange, "T %.3f s", plot->triggerTime);
+		ImPlot::SetupFinish();
+		if (resume)
+		{
+			// ImPlot normally fits both axes on a double-click.
+			xAxis.FitThisFrame = false;
+			yAxis.FitThisFrame = yAxis.IsAutoFitting();
+			plotState->FitThisFrame = yAxis.FitThisFrame;
+		}
+
+		if (triggerTime)
+			ImPlot::TagX(*triggerTime, GuiHelper::orange, "T %.3f s", *triggerTime);
 
 		plot->setIsHovered(ImPlot::IsPlotHovered());
-		dragAndDropPlot(plot);
 
 		const double* times = time.getFirstElementCopy();
-		const auto cursorSamples = drawPlotCursors(*plot, true, running && plot->xAutoFollow, times, offset, size);
+		const auto cursorSamples = drawPlotCursors(*plot, true, following, times, offset, size);
 		const auto cursorSample = cursorSamples.indices[0];
 		handleDragRect(0, plot->stats, ImPlot::GetPlotLimits());
 
@@ -499,9 +526,10 @@ void Gui::drawPlotCurve(std::shared_ptr<Plot> plot)
 				drawSnappedPoints(cursorSamples, label.c_str(), times, values, offset, size);
 		}
 
+		dragAndDropPlot(plot);
 		ImPlot::EndPlot();
 		rememberAxisAutoFit(plotState->Axes[ImAxis_X1], plot->xAutoFollow);
-		if (plotState->Axes[ImAxis_Y1].IsAutoFitting())
+		if ((yAxis.Flags & ImPlotAxisFlags_AutoFit) != 0)
 			plot->yManualLimits = false;
 		if (!plot->yManualLimits)
 			rememberAxisAutoFit(plotState->Axes[ImAxis_Y1], plot->yAutoFit);

@@ -52,9 +52,8 @@ class ViewerDataHandler : public DataHandlerBase
 
 	double getAverageSamplingFrequency() const
 	{
-		if (averageSamplingPeriod > 0.0)
-			return 1.0 / averageSamplingPeriod;
-		return 0.0;
+		const double period = averageSamplingPeriod.load(std::memory_order_relaxed);
+		return period > 0.0 ? 1.0 / period : 0.0;
 	}
 
 	/* Effective values after applying the active sampling group's overrides. */
@@ -96,7 +95,7 @@ class ViewerDataHandler : public DataHandlerBase
 	std::shared_ptr<IDebugProbe> debugProbe;
 	IDebugProbe::DebugProbeSettings probeSettings{};
 	MovingAverage samplingPeriodFilter{1000};
-	double averageSamplingPeriod = 0.0;
+	std::atomic<double> averageSamplingPeriod{0.0};
 	Settings settings{};
 	std::atomic<bool> singleShot{false};
 	std::atomic<ReaderError> readerError_{ReaderError::None};

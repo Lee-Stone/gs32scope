@@ -15,6 +15,7 @@ out/
 .vscode/
 .zcode/
 .idea/
+.codex/
 *.user
 
 # Vendored runtime binaries required by the GS32Scope ImGui UI

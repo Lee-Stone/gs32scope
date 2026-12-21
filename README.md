@@ -4,6 +4,8 @@
 
 GS32Scope 是一款面向 GS32 RISC-V 微控制器的非侵入式图形化在线调试工具，可实时采集并可视化运行中的变量值。支持通过 **GS32-LINK（JTAG）** 直接读写目标内存，也支持通过轻量级**串口驱动（SERIAL）**在任意提供 UART 接口的目标板上通信。
 
+![20-introduction](images/20-introduction.jpg)
+
 ### 目录
 
 - [简介](#简介)

@@ -26,7 +26,8 @@ class GdbParser
 	struct VariableData
 	{
 		uint32_t address;
-		bool isTrivial = false;
+		Variable::Type type = Variable::Type::UNKNOWN;
+		uint32_t arrayLength = 0;
 	};
 
 	GdbParser(VariableHandler* variableHandler, spdlog::logger* logger);
@@ -41,7 +42,8 @@ class GdbParser
    private:
 	void parseVariableChunk(const std::string& chunk);
 	void checkVariableType(std::string& name);
-	Variable::Type checkType(const std::string& name, std::string* output);
+	std::optional<VariableData> readVariable(const std::string& name, std::string* output = nullptr);
+	Variable::Type checkType(const std::string& name, std::string* output, uint32_t& arrayLength);
 	std::optional<uint32_t> checkAddress(const std::string& name);
 
    private:

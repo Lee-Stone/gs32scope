@@ -271,7 +271,7 @@ void Gui::drawPreferencesWindow()
 				uiScaleApplyPending_ = true;
 			}
 			ImGui::SameLine();
-			ImGui::HelpMarker("整体界面大小，松开滑块后应用。默认 100%。");
+			ImGui::HelpMarker("默认 100%，松开滑块后应用。");
 
 			GuiHelper::formRow("项目自动保存:");
 			ImGui::Checkbox("##autosave", &projectAutoSave_);
@@ -306,7 +306,8 @@ void Gui::drawPreferencesWindow()
 			ImGui::SameLine();
 			ImGui::HelpMarker("曲线、表格和统计中的浮点数小数位数。");
 
-			GuiHelper::formRowWithHint("采样内存 [MB]:", "样本内存上限：达到上限后图中最旧的样本被丢弃；日志文件仍保留所有样本。设为 0 表示无限制。");
+			const char* memoryHint = "超过内存上限时会丢弃最旧的样本，日志保留全部样本。设为 0 表示不限。";
+			GuiHelper::formRowWithHint("采样内存 [MB]:", memoryHint);
 			uint32_t memoryMb = sampleMemoryLimitMB_;
 			ImGui::SetNextItemWidth(-GuiHelper::formHintWidth());
 			if (ImGui::InputScalar("##sampleMemoryLimit", ImGuiDataType_U32, &memoryMb, NULL, NULL, "%u"))
@@ -320,7 +321,7 @@ void Gui::drawPreferencesWindow()
 				}
 			}
 			ImGui::SameLine();
-			ImGui::HelpMarker("样本内存上限：达到上限后图中最旧的样本被丢弃；日志文件仍保留所有样本。设为 0 表示无限制。");
+			ImGui::HelpMarker(memoryHint);
 
 
 			GuiHelper::endForm();

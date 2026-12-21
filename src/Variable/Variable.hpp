@@ -55,6 +55,8 @@ class Variable
 	void setType(Type type);
 	Type getType() const;
 	std::string getTypeStr() const;
+	uint32_t getArrayLength() const { return arrayLength; }
+	void setArrayLength(uint32_t length) { arrayLength = length; }
 
 	void setRawValue(uint32_t value);
 	uint32_t getRawValue() const { return rawValue; }
@@ -130,6 +132,7 @@ class Variable
 	std::string name = "";
 	std::string trackedName = "";
 	Type type = Type::UNKNOWN;
+	uint32_t arrayLength = 0;
 	HighLevelType highLevelType = HighLevelType::NONE;
 
 	double value = 0.0;

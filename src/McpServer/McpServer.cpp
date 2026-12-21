@@ -437,7 +437,7 @@ std::string McpServer::buildToolList() const
 			{{"name", {{"type", "string"}}}, {"value", {{"type", "number"}}}}, json::array({"name", "value"}));
 	addTool("get_variable_stats", "Compute min/max/mean/stddev statistics for a variable.",
 			{{"name", {{"type", "string"}}}, {"last_s", {{"type", "number"}}}});
-	addTool("get_curve_data", "Return sampled time/value data of a variable.",
+	addTool("get_curve_data", "Return sampled time/value data or the array snapshot's index/value pairs.",
 			{{"name", {{"type", "string"}}}, {"max_points", {{"type", "integer"}}}, {"last_s", {{"type", "number"}}}}, json::array({"name"}));
 	addTool("list_groups", "List sampling groups, active group and plots.");
 	addTool("list_plots", "List plots in a group or in the active group.", {{"group", {{"type", "string"}}}});
@@ -450,7 +450,8 @@ std::string McpServer::buildToolList() const
 			 {"secondary_write_enabled", {{"type", "integer"}}}, {"address_column_enabled", {{"type", "integer"}}},
 			 {"highlight_enabled", {{"type", "integer"}}}, {"highlight_condition", {{"type", "integer"}}},
 			 {"highlight_threshold", {{"type", "number"}}}, {"sampling_rate_limit", {{"type", "integer"}}},
-			 {"x_auto_follow", {{"type", "integer"}}}, {"x_show_label", {{"type", "integer"}}},
+			 {"x_auto_follow", {{"type", "integer"}}}, {"x_auto_fit", {{"type", "integer"}}},
+			 {"x_show_label", {{"type", "integer"}}},
 			 {"cursor_mode", {{"type", "integer"}}}, {"snap_to_sample", {{"type", "integer"}}},
 			 {"y_auto_fit", {{"type", "integer"}}}, {"y_manual_limits", {{"type", "integer"}}},
 			 {"y_manual_min", {{"type", "number"}}}, {"y_manual_max", {{"type", "number"}}}}, json::array({"name"}));
@@ -540,6 +541,9 @@ std::string McpServer::dispatchTool(const std::string& name, const json& args, b
 			{"active_group", plotGroupHandler->getActiveGroup()->getName()}
 		};
 		double triggerTime = 0.0;
+		const auto error = viewerDataHandler->getLastReaderError();
+		if (!error.empty())
+			result["error"] = error;
 		if (viewerDataHandler->getLastTriggerTime(triggerTime))
 			result["last_trigger_time_s"] = triggerTime;
 		return jsonDump(result);
@@ -575,6 +579,7 @@ std::string McpServer::dispatchTool(const std::string& name, const json& args, b
 				{"type", varTypeToShort(var->getType())},
 				{"value", var->getValue()},
 				{"is_found", var->getIsFound()},
+				{"array_length", var->getArrayLength()},
 				{"is_sampled", var->getIsCurrentlySampled()},
 				{"write_enabled", var->getWriteEnabled()}
 			});
@@ -632,6 +637,22 @@ std::string McpServer::dispatchTool(const std::string& name, const json& args, b
 		if (!plot)
 			throw std::runtime_error("Variable '" + varName + "' is not present in any plot");
 		auto ser = plot->getSeries(varName);
+		if (plot->getArrayDisplay())
+		{
+			if (name == "get_variable_stats")
+				throw std::runtime_error("Time statistics are unavailable for array snapshots");
+			const auto snapshot = ser->arrayValues.load();
+			const size_t count = snapshot ? snapshot->size() : 0;
+			const size_t maxPoints = static_cast<size_t>(std::clamp(args.value("max_points", 200), 1, 10000));
+			json indices = json::array(), values = json::array();
+			const size_t step = std::max<size_t>(1, (count + maxPoints - 1) / maxPoints);
+			for (size_t index = 0; index < count; index += step)
+			{
+				indices.push_back(index);
+				values.push_back((*snapshot)[index]);
+			}
+			return jsonDump({{"name", varName}, {"total", count}, {"returned", values.size()}, {"indices", indices}, {"values", values}});
+		}
 		auto timeBuf = plot->getXAxisSeries();
 		double lastS = args.value("last_s", 0.0);
 
@@ -742,7 +763,8 @@ std::string McpServer::dispatchTool(const std::string& name, const json& args, b
 			json vars = json::array();
 			for (const auto& [varName, ser] : elem.plot->getSeriesMap())
 				vars.push_back(varName);
-			plots.push_back({{"name", plotName}, {"visible", elem.visibility}, {"type", plotTypeToString(elem.plot->getType())}, {"variables", vars}});
+			plots.push_back({{"name", plotName}, {"visible", elem.visibility}, {"type", plotTypeToString(elem.plot->getType())},
+							 {"array_display", elem.plot->getArrayDisplay()}, {"variables", vars}});
 		}
 		return jsonDump(plots);
 	}
@@ -815,6 +837,7 @@ std::string McpServer::dispatchTool(const std::string& name, const json& args, b
 		setBool("address_column_enabled", plot->addressColumnEnabled);
 		setBool("highlight_enabled", plot->highlightEnabled);
 		setBool("x_auto_follow", plot->xAutoFollow);
+		setBool("x_auto_fit", plot->xAutoFit);
 		setBool("x_show_label", plot->xShowLabel);
 		setBool("snap_to_sample", plot->snapToSample);
 		setBool("y_auto_fit", plot->yAutoFit);
@@ -885,7 +908,13 @@ std::string McpServer::dispatchTool(const std::string& name, const json& args, b
 				continue;
 			}
 			std::lock_guard<std::mutex> lock(*mtx);
-			plot->addSeries(variableHandler->getVariable(varName).get());
+			auto variable = variableHandler->getVariable(varName);
+			if (!plot->acceptsSeries(*variable))
+			{
+				result.push_back({{"name", varName}, {"status", "array_required"}, {"error", "请导入数组变量"}});
+				continue;
+			}
+			plot->addSeries(variable.get());
 			result.push_back({{"name", varName}, {"status", "added"}});
 		}
 		return jsonDump(result);

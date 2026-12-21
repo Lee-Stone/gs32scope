@@ -56,11 +56,30 @@ std::string Plot::getAlias() const
 
 bool Plot::addSeries(Variable* var)
 {
+	if (!var || !acceptsSeries(*var) || seriesMap.contains(var->getName()))
+		return false;
 	std::string name = var->getName();
 	seriesMap[name] = std::make_shared<Series>();
 	seriesMap[name]->buffer = std::make_unique<ScrollingBuffer<double>>();
 	seriesMap[name]->var = var;
 	return true;
+}
+
+bool Plot::acceptsSeries(const Variable& var) const
+{
+	return !arrayDisplay || var.getArrayLength() > 0;
+}
+
+void Plot::setArrayDisplay(bool enabled)
+{
+	enabled = enabled && type == Type::XY;
+	if (arrayDisplay == enabled)
+		return;
+	erase();
+	removeAllVariables();
+	xAxisSeries.var = nullptr;
+	arrayDisplay = enabled;
+	xyHasFitData = false;
 }
 
 std::shared_ptr<Plot::Series> Plot::getSeries(const std::string& name)
@@ -94,11 +113,6 @@ bool Plot::removeSeries(const std::string& name)
 
 bool Plot::removeAllVariables()
 {
-	for (auto& [name, var] : seriesMap)
-	{
-		seriesMap[name]->buffer.reset();
-		seriesMap[name].reset();
-	}
 	seriesMap.clear();
 	return true;
 }
@@ -218,6 +232,10 @@ bool& Plot::getVisibilityVar()
 
 void Plot::setType(Type newType)
 {
+	if (newType != type)
+		xyHasFitData = false;
+	if (newType != Type::XY)
+		setArrayDisplay(false);
 	type = newType;
 }
 Plot::Type Plot::getType() const
@@ -307,7 +325,7 @@ Variable* Plot::getXAxisVariable()
 
 void Plot::setXAxisVariable(Variable* var)
 {
-	xAxisSeries.var = var;
+	xAxisSeries.var = arrayDisplay ? nullptr : var;
 }
 
 bool Plot::supportsCursors() const

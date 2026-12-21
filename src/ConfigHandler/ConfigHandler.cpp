@@ -1,5 +1,6 @@
 #include "ConfigHandler.hpp"
 
+#include <charconv>
 #include <memory>
 #include <random>
 #include <variant>
@@ -54,6 +55,11 @@ void ConfigHandler::loadVariables()
 
 		newVar->setAddress(atoi(ini->get(varFieldFromID(varId)).get("address").c_str()));
 		newVar->setType(static_cast<Variable::Type>(atoi(ini->get(varFieldFromID(varId)).get("type").c_str())));
+		const auto lengthText = ini->get(varFieldFromID(varId)).get("array_length");
+		uint32_t arrayLength = 0;
+		const auto lengthResult = std::from_chars(lengthText.data(), lengthText.data() + lengthText.size(), arrayLength);
+		if (lengthResult.ec == std::errc{} && lengthResult.ptr == lengthText.data() + lengthText.size())
+			newVar->setArrayLength(arrayLength);
 		newVar->setColor(static_cast<uint32_t>(atol(ini->get(varFieldFromID(varId)).get("color").c_str())));
 		newVar->setShift(atoi(ini->get(varFieldFromID(varId)).get("shift").c_str()));
 
@@ -163,7 +169,8 @@ void ConfigHandler::loadPlots()
 			plotHandler->addPlot(plotName);
 			auto plot = plotHandler->getPlot(plotName);
 			plot->setType(type);
-			if (type == Plot::Type::XY)
+			plot->setArrayDisplay(ini->get(sectionName).get("array_display") == "true");
+			if (type == Plot::Type::XY && !plot->getArrayDisplay())
 			{
 				std::string xAxisVariable = ini->get(sectionName).get("x_axis_variable");
 				if (variableHandler->contains(xAxisVariable))
@@ -171,21 +178,20 @@ void ConfigHandler::loadPlots()
 			}
 
 			logger->info("Adding plot: {}", plotName);
-			uint32_t seriesNumber = 0;
-			std::string varName = ini->get(plotSeriesFieldFromID(plotNumber, seriesNumber)).get("name");
-
-			while (varName != "")
+			for (uint32_t seriesNumber = 0;; ++seriesNumber)
 			{
-				plot->addSeries(variableHandler->getVariable(varName).get());
-				bool visible = ini->get(plotSeriesFieldFromID(plotNumber, seriesNumber)).get("visibility") == "true" ? true : false;
-				plot->getSeries(varName)->visible = visible;
-				std::string displayFormat = ini->get(plotSeriesFieldFromID(plotNumber, seriesNumber)).get("format");
+				const auto seriesSection = plotSeriesFieldFromID(plotNumber, seriesNumber);
+				const auto seriesName = ini->get(seriesSection).get("name");
+				if (seriesName.empty())
+					break;
+				if (!variableHandler->contains(seriesName) || !plot->addSeries(variableHandler->getVariable(seriesName).get()))
+					continue;
+				plot->getSeries(seriesName)->visible = ini->get(seriesSection).get("visibility") == "true";
+				std::string displayFormat = ini->get(seriesSection).get("format");
 				if (displayFormat == "")
 					displayFormat = "DEC";
-				plot->getSeries(varName)->format = displayFormatMap.at(displayFormat);
-				logger->info("Adding series: {}", varName);
-				seriesNumber++;
-				varName = ini->get(plotSeriesFieldFromID(plotNumber, seriesNumber)).get("name");
+				plot->getSeries(seriesName)->format = displayFormatMap.at(displayFormat);
+				logger->info("Adding series: {}", seriesName);
 			}
 
 			auto getBool = [&](const char* key, bool defaultValue)
@@ -229,11 +235,12 @@ void ConfigHandler::loadPlots()
 			plot->highlightCondition = static_cast<Plot::HighlightCondition>(std::clamp(getInt("highlight_condition", 0), 0, 5));
 			plot->highlightThreshold = getDouble("highlight_threshold", 0.0);
 			plot->samplingRateLimit = static_cast<uint32_t>(std::max(0, getInt("sampling_rate_limit", 0)));
-			plot->xAutoFollow = getBool("x_auto_follow", true);
+			plot->xAutoFollow = getBool("x_auto_follow", false);
+			plot->xAutoFit = getBool("x_auto_fit", false);
 			plot->xShowLabel = getBool("x_show_label", true);
 			plot->cursorMode = static_cast<Plot::CursorMode>(std::clamp(getInt("cursor_mode", 0), 0, 2));
 			plot->snapToSample = getBool("snap_to_sample", false);
-			plot->yAutoFit = getBool("y_auto_fit", true);
+			plot->yAutoFit = getBool("y_auto_fit", false);
 			plot->yAutoFitOnce = getBool("y_auto_fit_once", false);
 			plot->yManualLimits = getBool("y_manual_limits", false);
 			plot->yManualMin = getDouble("y_manual_min", -0.1);
@@ -488,6 +495,8 @@ mINI::INIStructure ConfigHandler::prepareSaveConfigFile(const std::string& elfPa
 		(configIni)[varFieldFromID(varId)]["tracked_name"] = var->getTrackedName();
 		(configIni)[varFieldFromID(varId)]["address"] = std::to_string(var->getAddress());
 		(configIni)[varFieldFromID(varId)]["type"] = std::to_string(static_cast<uint8_t>(var->getType()));
+		if (var->getArrayLength() > 0)
+			(configIni)[varFieldFromID(varId)]["array_length"] = std::to_string(var->getArrayLength());
 		(configIni)[varFieldFromID(varId)]["color"] = std::to_string(static_cast<uint32_t>(var->getColorU32()));
 		(configIni)[varFieldFromID(varId)]["should_update_from_elf"] = var->getShouldUpdateFromElf() ? "true" : "false";
 		(configIni)[varFieldFromID(varId)]["shift"] = std::to_string(var->getShift());
@@ -523,7 +532,10 @@ mINI::INIStructure ConfigHandler::prepareSaveConfigFile(const std::string& elfPa
 		(configIni)[plotFieldFromID(plotId)]["type"] = std::to_string(static_cast<uint8_t>(plt->getType()));
 
 		if (plt->getType() == Plot::Type::XY)
+		{
 			(configIni)[plotFieldFromID(plotId)]["x_axis_variable"] = plt->getXAxisVariable() != nullptr ? plt->getXAxisVariable()->getName() : "";
+			(configIni)[plotFieldFromID(plotId)]["array_display"] = plt->getArrayDisplay() ? "true" : "false";
+		}
 
 		(configIni)[plotFieldFromID(plotId)]["connect_points"] = plt->connectPoints ? "true" : "false";
 		(configIni)[plotFieldFromID(plotId)]["secondary_write_enabled"] = plt->secondaryWriteEnabled ? "true" : "false";
@@ -533,6 +545,7 @@ mINI::INIStructure ConfigHandler::prepareSaveConfigFile(const std::string& elfPa
 		(configIni)[plotFieldFromID(plotId)]["highlight_threshold"] = std::to_string(plt->highlightThreshold);
 		(configIni)[plotFieldFromID(plotId)]["sampling_rate_limit"] = std::to_string(plt->samplingRateLimit);
 		(configIni)[plotFieldFromID(plotId)]["x_auto_follow"] = plt->xAutoFollow ? "true" : "false";
+		(configIni)[plotFieldFromID(plotId)]["x_auto_fit"] = plt->xAutoFit ? "true" : "false";
 		(configIni)[plotFieldFromID(plotId)]["x_show_label"] = plt->xShowLabel ? "true" : "false";
 		(configIni)[plotFieldFromID(plotId)]["cursor_mode"] = std::to_string(static_cast<int>(plt->cursorMode));
 		(configIni)[plotFieldFromID(plotId)]["snap_to_sample"] = plt->snapToSample ? "true" : "false";

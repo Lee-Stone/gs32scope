@@ -18,7 +18,7 @@ class ImportVariablesWindow
 
 	void draw()
 	{
-		static std::unordered_map<std::string, uint32_t> selection;
+		static std::unordered_map<std::string, GdbParser::VariableData> selection;
 		static std::future<bool> refreshThread{};
 		static bool wasPreviouslyOpened = false;
 		static bool shouldUpdateOnOpen = false;
@@ -67,12 +67,16 @@ class ImportVariablesWindow
 			if (ImGui::Button(importBtnName.c_str(), ImVec2(-FLT_MIN, 0)) || doubleClickImport)
 			{
 				std::vector<std::string> namesAlreadyImported;
-				for (auto& [newName, newAddress] : selection)
+				for (const auto& [newName, data] : selection)
 				{
 					if (!variableHandler->contains(newName))
 					{
 						variableHandler->addNewVariable(newName);
-						variableHandler->getVariable(newName)->setAddress(newAddress);
+						auto variable = variableHandler->getVariable(newName);
+						variable->setAddress(data.address);
+						variable->setType(data.type);
+						variable->setArrayLength(data.arrayLength);
+						variable->setIsFound(true);
 					}
 					else
 						namesAlreadyImported.push_back(newName);
@@ -123,7 +127,7 @@ class ImportVariablesWindow
 	}
 
    private:
-	bool drawImportVariablesTable(const std::map<std::string, GdbParser::VariableData>& importedVars, std::unordered_map<std::string, uint32_t>& selection, const std::string& substring)
+	bool drawImportVariablesTable(const std::map<std::string, GdbParser::VariableData>& importedVars, std::unordered_map<std::string, GdbParser::VariableData>& selection, const std::string& substring)
 	{
 		static ImGuiTableFlags flags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersOuter | ImGuiTableFlags_BordersV | ImGuiTableFlags_Resizable;
 		bool doubleClickImport = false;
@@ -153,12 +157,12 @@ class ImportVariablesWindow
 						if (item_is_selected)
 							selection.erase(name);
 						else
-							selection[name] = varData.address;
+							selection[name] = varData;
 					}
 					else
 					{
 						selection.clear();
-						selection[name] = varData.address;
+						selection[name] = varData;
 					}
 					if (ImGui::IsMouseDoubleClicked(0))
 						doubleClickImport = true;

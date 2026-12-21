@@ -71,12 +71,21 @@ class ViewerDataHandler : public DataHandlerBase
 
    private:
 	using SampleListType = std::vector<std::pair<uint32_t, uint8_t>>;
-	enum class ReaderError { None, EmptySampleList, ConnectionFailed, ReadFailed };
+	enum class ReaderError { None, EmptySampleList, ConnectionFailed, ReadFailed, ArrayTooLarge };
+	struct ArrayCapture
+	{
+		std::shared_ptr<Plot::Series> series;
+		Variable::Type type;
+		uint32_t address;
+		uint32_t length;
+	};
 
 	void updateVariables(double timestamp, const std::unordered_map<uint32_t, double>& values);
 	void dataHandler();
 	void prepareCSVFile();
 	void createSampleList();
+	std::vector<ArrayCapture> collectArrays() const;
+	ReaderError captureArrays(const std::vector<ArrayCapture>& arrays);
 	void resetTriggerState();
 	void handleTrigger(double timestamp);
 	Variable* getTriggerSource(const Trigger::Settings& trigger) const;

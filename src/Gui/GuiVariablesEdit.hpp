@@ -219,7 +219,7 @@ class VariableEditWindow
 				editedVariable->setMask(GuiHelper::hexStringToDecimal(mask));
 			ImGui::EndDisabled();
 			ImGui::SameLine();
-			ImGui::HelpMarker("采样后执行 [(value >> shift) & mask]；浮点变量不支持后处理。");
+			ImGui::HelpMarker("采样后执行 [(value >> shift) & mask]，浮点变量不支持后处理。");
 
 			GuiHelper::endForm();
 		}

@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
+#include <limits>
 #include <memory>
+#include <new>
 #include <string>
 #include <unordered_set>
 
@@ -53,6 +56,8 @@ std::string ViewerDataHandler::getLastReaderError() const
 			return "无法连接调试器。请检查调试器连接和目标板供电，并在采集设置中确认所选设备。";
 		case ReaderError::ReadFailed:
 			return "读取采样数据失败。请检查调试器和目标板连接，以及变量地址是否有效。";
+		case ReaderError::ArrayTooLarge:
+			return "数组超出采样内存上限或地址范围，请检查数组长度和采样内存设置。";
 	}
 	return {};
 }
@@ -281,6 +286,9 @@ void ViewerDataHandler::updateVariables(double timestamp, const std::unordered_m
 	const uint32_t effectiveHz = getEffectiveSamplingFrequencyHz();
 	for (auto plot : *plotHandler)
 	{
+		std::lock_guard<std::mutex> lock(*mtx);
+		if (plot->getArrayDisplay())
+			continue;
 		bool due = true;
 		uint32_t& counter = plotTickCounters_[plot.get()];
 		if (plot->samplingRateLimit > 0 && plot->samplingRateLimit < effectiveHz)
@@ -292,8 +300,6 @@ void ViewerDataHandler::updateVariables(double timestamp, const std::unordered_m
 		if (!due)
 			continue;
 
-		std::lock_guard<std::mutex> lock(*mtx);
-		/* thread-safe part */
 		plot->updateSeries();
 		plot->addTimePoint(timestamp);
 	}
@@ -308,11 +314,31 @@ void ViewerDataHandler::dataHandler()
 	uint32_t timer = 0;
 	double lastT = 0.0;
 	bool acquisitionStarted = false;
+	std::vector<ArrayCapture> pendingArrays;
 
 	while (!done)
 	{
 		if (!stateChangeOrdered && viewerState == State::RUN && acquisitionStarted)
 		{
+			if (!pendingArrays.empty())
+			{
+				const auto error = captureArrays(pendingArrays);
+				pendingArrays.clear();
+				if (error != ReaderError::None)
+				{
+					readerError_ = error;
+					setState(State::STOP);
+				}
+				else if (sampleList.empty() && singleShot.exchange(false))
+					setState(State::STOP);
+				start = std::chrono::steady_clock::now();
+				continue;
+			}
+			if (sampleList.empty())
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(20));
+				continue;
+			}
 			double period = std::chrono::duration_cast<std::chrono::duration<double>>(std::chrono::steady_clock::now() - start).count();
 
 			if (probeSettings.mode == IDebugProbe::Mode::HSS)
@@ -379,10 +405,14 @@ void ViewerDataHandler::dataHandler()
 			{
 				acquisitionStarted = false;
 				readerError_ = ReaderError::None;
-				createSampleList();
+				{
+					std::lock_guard<std::mutex> lock(*mtx);
+					createSampleList();
+					pendingArrays = collectArrays();
+				}
 				resetTriggerState();
 
-				if (sampleList.empty())
+				if (sampleList.empty() && pendingArrays.empty())
 					readerError_ = ReaderError::EmptySampleList;
 				else if (!debugProbe || !debugProbe->startAcqusition(probeSettings, sampleList, getEffectiveSamplingFrequencyHz()))
 					readerError_ = ReaderError::ConnectionFailed;
@@ -390,9 +420,11 @@ void ViewerDataHandler::dataHandler()
 				{
 					acquisitionStarted = true;
 					applySampleMemoryLimit();
-					prepareCSVFile();
+					if (!sampleList.empty())
+						prepareCSVFile();
 					timer = 0;
 					lastT = 0.0;
+					averageSamplingPeriod = 0.0;
 					start = std::chrono::steady_clock::now();
 					if (auto group = plotGroupHandler->getActiveGroup())
 						waitingForTrigger_.store(getTriggerSource(group->getTrigger()) != nullptr);
@@ -413,6 +445,7 @@ void ViewerDataHandler::dataHandler()
 				if (acquisitionStarted)
 					debugProbe->stopAcqusition();
 				acquisitionStarted = false;
+				pendingArrays.clear();
 				waitingForTrigger_.store(false);
 				capturingTrigger_.store(false);
 				csvStreamer->finishLogging();
@@ -442,7 +475,7 @@ void ViewerDataHandler::createSampleList()
 		const auto group = plotGroupHandler->getActiveGroup();
 		for (const auto& [name, entry] : *group)
 		{
-			if (!entry.visibility || !entry.plot)
+			if (!entry.visibility || !entry.plot || entry.plot->getArrayDisplay())
 				continue;
 			for (const auto& [name, series] : entry.plot->getSeriesMap())
 			{
@@ -465,6 +498,79 @@ void ViewerDataHandler::createSampleList()
 	}
 }
 
+std::vector<ViewerDataHandler::ArrayCapture> ViewerDataHandler::collectArrays() const
+{
+	std::vector<ArrayCapture> arrays;
+	if (plotGroupHandler->getGroupCount() == 0)
+		return arrays;
+	for (const auto& [name, entry] : *plotGroupHandler->getActiveGroup())
+	{
+		if (!entry.visibility || !entry.plot || !entry.plot->getArrayDisplay())
+			continue;
+		for (const auto& [name, series] : entry.plot->getSeriesMap())
+		{
+			const auto* variable = series->var;
+			if (series->visible && isReadableVariable(variable) && variable->getArrayLength() > 0)
+				arrays.push_back({series, variable->getType(), variable->getAddress(), variable->getArrayLength()});
+		}
+	}
+	return arrays;
+}
+
+ViewerDataHandler::ReaderError ViewerDataHandler::captureArrays(const std::vector<ArrayCapture>& arrays)
+{
+	constexpr uint64_t addressSpaceSize = uint64_t{1} << 32;
+	const uint64_t limit = getSampleMemoryLimitBytes();
+	uint64_t snapshotBytes = 0;
+	std::array<uint8_t, 4096> bytes{};
+	std::vector<std::shared_ptr<const std::vector<double>>> snapshots;
+	try
+	{
+		for (const auto& array : arrays)
+		{
+			Variable element("", array.type, 0.0);
+			const uint32_t elementSize = element.getSize();
+			snapshotBytes += uint64_t(array.length) * sizeof(double);
+			if (array.length > std::numeric_limits<int>::max() ||
+				uint64_t(array.address) + uint64_t(array.length) * elementSize > addressSpaceSize ||
+				(limit != 0 && snapshotBytes > limit))
+				return ReaderError::ArrayTooLarge;
+
+			auto values = std::make_shared<std::vector<double>>();
+			values->reserve(array.length);
+			for (uint32_t index = 0; index < array.length;)
+			{
+				if (viewerState != State::RUN || done)
+					return ReaderError::None;
+				const auto count = std::min(array.length - index, uint32_t(bytes.size() / elementSize));
+				if (!debugProbe->readMemory(uint32_t(array.address + uint64_t(index) * elementSize), bytes.data(), count * elementSize))
+				{
+					if (logger)
+						logger->error("Array snapshot read failed: {}", debugProbe->getLastErrorMsg());
+					return ReaderError::ReadFailed;
+				}
+				for (uint32_t i = 0; i < count; ++i)
+				{
+					uint32_t raw = 0;
+					std::memcpy(&raw, bytes.data() + i * elementSize, elementSize);
+					element.setRawValue(raw);
+					values->push_back(element.transformToDouble());
+				}
+				index += count;
+			}
+			snapshots.push_back(std::move(values));
+		}
+	}
+	catch (const std::bad_alloc&)
+	{
+		return ReaderError::ArrayTooLarge;
+	}
+	if (viewerState == State::RUN && !done)
+		for (size_t i = 0; i < arrays.size(); ++i)
+			arrays[i].series->arrayValues.store(std::move(snapshots[i]));
+	return ReaderError::None;
+}
+
 void ViewerDataHandler::prepareCSVFile()
 {
 	if (!settings.shouldLog)
@@ -476,7 +582,7 @@ void ViewerDataHandler::prepareCSVFile()
 	{
 		auto plot = plotElem.plot;
 
-		if (!plotElem.visibility)
+		if (!plotElem.visibility || plot->getArrayDisplay())
 			continue;
 		if (plot->samplingRateLimit > 0)
 			continue; /* rate-limited variables are not written to the log */

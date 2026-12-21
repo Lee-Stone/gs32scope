@@ -15,11 +15,22 @@
 
 namespace
 {
+ImPlotAxisFlags autoFitFlag(bool enabled)
+{
+	return enabled ? ImPlotAxisFlags_AutoFit : ImPlotAxisFlags_None;
+}
+
+void rememberAxisAutoFit(ImPlotAxis& axis, bool& enabled)
+{
+	enabled = axis.IsAutoFitting();
+	axis.PreviousFlags = (axis.PreviousFlags & ~ImPlotAxisFlags_AutoFit) | autoFitFlag(enabled);
+}
+
 double ringValue(const double* data, uint32_t offset, uint32_t size, uint32_t index)
 {
-	if (!data || size == 0)
+	if (size == 0)
 		return 0.0;
-	return data[(offset + index) % size];
+	return data ? data[(offset + index) % size] : index;
 }
 
 uint32_t ringTimeLowerBound(const double* data, uint32_t offset, uint32_t count, double value)
@@ -82,6 +93,14 @@ std::optional<uint32_t> nearestCursorSample(double x, ImPlotRange visible, bool 
 {
 	if (count == 0 || !visible.Contains(x))
 		return std::nullopt;
+	if (!samples)
+	{
+		const double first = std::max(0.0, std::ceil(visible.Min));
+		const double last = std::min(double(count - 1), std::floor(visible.Max));
+		if (first > last)
+			return std::nullopt;
+		return static_cast<uint32_t>(std::clamp(std::round(x), first, last));
+	}
 	if (timeAxis)
 	{
 		const auto begin = ringTimeLowerBound(samples, offset, count, visible.Min);
@@ -125,7 +144,7 @@ void drawSnappedPoints(const CursorSamples& cursors, const char* seriesLabel,
 	auto& draw = *ImPlot::GetPlotDrawList();
 	const float radius = 3.0f * GuiHelper::contentScale;
 	for (const auto index : cursors.indices)
-		if (index)
+		if (index && *index < count)
 		{
 			const double y = ringValue(ys, offset, count, *index);
 			if (!std::isfinite(y))
@@ -287,13 +306,7 @@ void Gui::dragAndDropPlot(std::shared_ptr<Plot> plot)
 	if (ImPlot::BeginDragDropTargetPlot())
 	{
 		if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("MY_DND"))
-		{
-			std::set<std::string>* selection = *(std::set<std::string>**)payload->Data;
-
-			for (const auto& name : *selection)
-				plot->addSeries(variableHandler->getVariable(name).get());
-			selection->clear();
-		}
+			plotsTree->addDroppedVariables(*plot, *payload);
 		ImPlot::EndDragDropTarget();
 	}
 }
@@ -399,18 +412,15 @@ void Gui::drawPlotCurve(std::shared_ptr<Plot> plot)
 	{
 		const ImGuiIO& io = ImGui::GetIO();
 		auto* plotState = ImPlot::GetCurrentPlot();
-		ImPlot::SetupAxis(ImAxis_X1, "时间 [s]", plot->xShowLabel ? 0 : ImPlotAxisFlags_NoLabel);
-		const bool yAuto = plot->yAutoFit && !plot->yManualLimits;
-		ImPlot::SetupAxis(ImAxis_Y1, NULL, yAuto ? ImPlotAxisFlags_AutoFit : 0);
 
-		/* Scrolling the wheel during acquisition releases the time-axis lock; double click resumes it. */
-		if (running && ImGui::IsWindowHovered() && plotState->PlotRect.Contains(io.MousePos))
-		{
-			if (io.MouseWheel != 0.0f)
-				plot->xAutoFollow = false;
-			if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-				plot->xAutoFollow = true;
-		}
+		/* Scrolling during acquisition releases the time-axis lock. */
+		if (running && io.MouseWheel != 0.0f && ImGui::IsWindowHovered() &&
+			plotState->PlotRect.Contains(io.MousePos))
+			plot->xAutoFollow = false;
+
+		ImPlot::SetupAxis(ImAxis_X1, "时间 [s]", autoFitFlag(plot->xAutoFollow) |
+						  (plot->xShowLabel ? ImPlotAxisFlags_None : ImPlotAxisFlags_NoLabel));
+		ImPlot::SetupAxis(ImAxis_Y1, nullptr, autoFitFlag(plot->yAutoFit && !plot->yManualLimits));
 
 		if (plot->pendingTriggerView)
 		{
@@ -490,17 +500,47 @@ void Gui::drawPlotCurve(std::shared_ptr<Plot> plot)
 		}
 
 		ImPlot::EndPlot();
-		if (plot->yManualLimits && plotState->Axes[ImAxis_Y1].IsAutoFitting())
-		{
+		rememberAxisAutoFit(plotState->Axes[ImAxis_X1], plot->xAutoFollow);
+		if (plotState->Axes[ImAxis_Y1].IsAutoFitting())
 			plot->yManualLimits = false;
-			plot->yAutoFit = true;
-			plotState->Axes[ImAxis_Y1].PreviousFlags = ImPlotAxisFlags_AutoFit;
-		}
+		if (!plot->yManualLimits)
+			rememberAxisAutoFit(plotState->Axes[ImAxis_Y1], plot->yAutoFit);
 	}
+}
+
+namespace
+{
+void setupXYAxes(const Plot& plot, const char* xLabel)
+{
+	ImPlot::SetupAxis(ImAxis_X1, xLabel, autoFitFlag(plot.xAutoFit));
+	ImPlot::SetupAxis(ImAxis_Y1, nullptr, autoFitFlag(plot.yAutoFit));
+}
+
+void fitInitialXYData(Plot& plot, bool hasData)
+{
+	if (hasData && !plot.xyHasFitData)
+	{
+		ImPlot::SetNextAxesToFit();
+		plot.xyHasFitData = true;
+	}
+}
+
+void endXYPlot(Plot& plot)
+{
+	auto* plotState = ImPlot::GetCurrentPlot();
+	ImPlot::EndPlot();
+	rememberAxisAutoFit(plotState->Axes[ImAxis_X1], plot.xAutoFit);
+	rememberAxisAutoFit(plotState->Axes[ImAxis_Y1], plot.yAutoFit);
+}
 }
 
 void Gui::drawPlotXY(std::shared_ptr<Plot> plot)
 {
+	if (plot->getArrayDisplay())
+	{
+		drawPlotArray(plot);
+		return;
+	}
 	auto& xSeries = *plot->getXAxisSeries();
 	auto& seriesMap = plot->getSeriesMap();
 
@@ -518,13 +558,14 @@ void Gui::drawPlotXY(std::shared_ptr<Plot> plot)
 		Variable* xAxisVariable = plot->getXAxisVariable();
 		std::string xLabel = xAxisVariable ? xAxisVariable->getName() : "";
 
-		ImPlot::SetupAxis(ImAxis_X1, xLabel.c_str(), ImPlotAxisFlags_AutoFit);
-		ImPlot::SetupAxis(ImAxis_Y1, NULL, ImPlotAxisFlags_AutoFit);
+		setupXYAxes(*plot, xLabel.c_str());
 		if (size == 0)
 		{
 			ImPlot::SetupAxisLimits(ImAxis_X1, 0.0, 1.0, ImPlotCond_Once);
 			ImPlot::SetupAxisLimits(ImAxis_Y1, 0.0, 1.0, ImPlotCond_Once);
 		}
+		fitInitialXYData(*plot, xAxisVariable && size > 0 &&
+			std::any_of(seriesMap.begin(), seriesMap.end(), [](const auto& item) { return item.second->visible; }));
 
 		plot->setIsHovered(ImPlot::IsPlotHovered());
 		dragAndDropPlot(plot);
@@ -547,8 +588,53 @@ void Gui::drawPlotXY(std::shared_ptr<Plot> plot)
 			if (plot->snapToSample)
 				drawSnappedPoints(cursorSamples, key.c_str(), xSeries.getFirstElementCopy(), serPtr->buffer->getFirstElementCopy(), offset, size);
 		}
-		ImPlot::EndPlot();
+		endXYPlot(*plot);
 	}
+}
+
+void Gui::drawPlotArray(std::shared_ptr<Plot> plot)
+{
+	if (!ImPlot::BeginPlot(plot->getName().c_str(), ImVec2(-1, -1), ImPlotFlags_NoTitle | ImPlotFlags_NoChild))
+		return;
+
+	setupXYAxes(*plot, "数组下标");
+	ImPlot::SetupAxisFormat(ImAxis_X1, "%.0f");
+	ImPlot::SetupAxisZoomConstraints(ImAxis_X1, 1.0, HUGE_VAL);
+	using Snapshot = std::pair<Plot::Series*, std::shared_ptr<const std::vector<double>>>;
+	std::vector<Snapshot> snapshots;
+	uint32_t maxLength = 0;
+	for (const auto& [name, series] : plot->getSeriesMap())
+	{
+		if (!series->visible)
+			continue;
+		auto values = series->arrayValues.load();
+		if (values && !values->empty())
+		{
+			maxLength = std::max(maxLength, static_cast<uint32_t>(values->size()));
+			snapshots.emplace_back(series.get(), std::move(values));
+		}
+	}
+
+	fitInitialXYData(*plot, maxLength > 0);
+	plot->setIsHovered(ImPlot::IsPlotHovered());
+	dragAndDropPlot(plot);
+	const auto cursorSamples = drawPlotCursors(*plot, false, false, nullptr, 0, maxLength);
+	for (const auto& [series, values] : snapshots)
+	{
+		const auto& color = series->var->getColor();
+		const std::string name = series->var->getName();
+		const auto size = static_cast<int>(values->size());
+		const ImVec4 lineColor(color.r, color.g, color.b, 1.0f);
+		ImPlot::SetNextLineStyle(lineColor);
+		ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, plot->connectPoints ? 2.0f : 3.0f, lineColor);
+		if (plot->connectPoints)
+			ImPlot::PlotLine(name.c_str(), values->data(), size);
+		else
+			ImPlot::PlotScatter(name.c_str(), values->data(), size);
+		if (plot->snapToSample)
+			drawSnappedPoints(cursorSamples, name.c_str(), nullptr, values->data(), 0, static_cast<uint32_t>(size));
+	}
+	endXYPlot(*plot);
 }
 
 void Gui::drawPlotBar(std::shared_ptr<Plot> plot)
@@ -796,12 +882,7 @@ void Gui::drawPlotTable(std::shared_ptr<Plot> plot)
 	if (ImGui::BeginDragDropTarget())
 	{
 		if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("MY_DND"))
-		{
-			std::set<std::string>* selection = *(std::set<std::string>**)payload->Data;
-			for (const auto& name : *selection)
-				plot->addSeries(variableHandler->getVariable(name).get());
-			selection->clear();
-		}
+			plotsTree->addDroppedVariables(*plot, *payload);
 		ImGui::EndDragDropTarget();
 	}
 	plot->setIsHovered(ImGui::IsWindowHovered());

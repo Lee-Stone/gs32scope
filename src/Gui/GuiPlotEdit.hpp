@@ -13,8 +13,8 @@
 class PlotEditWindow
 {
    public:
-	PlotEditWindow(PlotHandler* plotHandler, PlotGroupHandler* plotGroupHandler, VariableHandler* variableHandler)
-		: plotHandler(plotHandler), plotGroupHandler(plotGroupHandler), variableHandler(variableHandler), variablePicker(variableHandler, &selection, 1)
+	PlotEditWindow(PlotHandler* plotHandler, PlotGroupHandler* plotGroupHandler, VariableHandler* variableHandler, std::mutex& dataMutex)
+		: plotHandler(plotHandler), plotGroupHandler(plotGroupHandler), variableHandler(variableHandler), dataMutex(dataMutex), variablePicker(variableHandler, &selection, 1)
 	{
 	}
 
@@ -42,6 +42,7 @@ class PlotEditWindow
 		draft.secondaryWriteEnabled = plot->secondaryWriteEnabled;
 		draft.addressColumnEnabled = plot->addressColumnEnabled;
 		draft.connectPoints = plot->connectPoints;
+		draft.arrayDisplay = plot->getArrayDisplay();
 		draft.xAxisVariable = plot->getXAxisVariable() ? plot->getXAxisVariable()->getName() : "";
 		open();
 	}
@@ -102,6 +103,7 @@ class PlotEditWindow
 		bool secondaryWriteEnabled = false;
 		bool addressColumnEnabled = false;
 		bool connectPoints = true;
+		bool arrayDisplay = false;
 		std::string xAxisVariable;
 	};
 
@@ -115,6 +117,7 @@ class PlotEditWindow
 
 	bool commit()
 	{
+		std::lock_guard lock(dataMutex);
 		auto group = targetGroup.lock();
 		auto plot = editedPlot;
 		const std::string oldName = plot ? plot->getName() : "";
@@ -127,7 +130,7 @@ class PlotEditWindow
 			error = "名称不能为空";
 		else if (draft.name != oldName && plotHandler->checkIfPlotExists(draft.name))
 			error = "组件名称已存在";
-		else if (draft.type == Plot::Type::XY && !draft.xAxisVariable.empty() && !variableHandler->contains(draft.xAxisVariable))
+		else if (draft.type == Plot::Type::XY && !draft.arrayDisplay && !draft.xAxisVariable.empty() && !variableHandler->contains(draft.xAxisVariable))
 			error = "未找到 X 轴变量";
 		else
 			error = nullptr;
@@ -143,6 +146,7 @@ class PlotEditWindow
 		}
 
 		plot->setType(draft.type);
+		plot->setArrayDisplay(draft.arrayDisplay);
 		plot->samplingRateLimit = draft.samplingRateLimit;
 		plot->highlightEnabled = draft.highlightEnabled;
 		plot->highlightCondition = draft.highlightCondition;
@@ -150,7 +154,7 @@ class PlotEditWindow
 		plot->secondaryWriteEnabled = draft.secondaryWriteEnabled;
 		plot->addressColumnEnabled = draft.addressColumnEnabled;
 		plot->connectPoints = draft.connectPoints;
-		if (draft.type == Plot::Type::XY)
+		if (draft.type == Plot::Type::XY && !draft.arrayDisplay)
 			plot->setXAxisVariable(draft.xAxisVariable.empty() ? nullptr : variableHandler->getVariable(draft.xAxisVariable).get());
 
 		if (group)
@@ -209,7 +213,7 @@ class PlotEditWindow
 		if (ImGui::Combo("##samplingRateLimit", &rateIndex, rateLimits, IM_ARRAYSIZE(rateLimits)))
 			draft.samplingRateLimit = rateValues[rateIndex];
 		ImGui::SameLine();
-		ImGui::HelpMarker("限制该组件变量的采样率（与最大采样率同步）。非“最大”采样的变量不会写入日志。");
+		ImGui::HelpMarker("限制该组件变量的采样率，非“最大”采样的变量不写入日志。");
 
 		if (draft.type == Plot::Type::TABLE)
 		{
@@ -236,6 +240,7 @@ class PlotEditWindow
 		}
 		else if (draft.type == Plot::Type::XY)
 		{
+			ImGui::BeginDisabled(draft.arrayDisplay);
 			GuiHelper::formRow("X 轴变量:");
 			const float buttonWidth = 60.0f * GuiHelper::contentScale;
 			const float spacing = ImGui::GetStyle().ItemSpacing.x;
@@ -245,6 +250,12 @@ class PlotEditWindow
 			ImGui::SameLine();
 			if (ImGui::Button("选择##xAxis", ImVec2(buttonWidth, 0)))
 				variablePicker.setShowState(true);
+			ImGui::EndDisabled();
+
+			GuiHelper::formRow("数组显示:");
+			ImGui::Checkbox("##arrayDisplay", &draft.arrayDisplay);
+			ImGui::SameLine();
+			ImGui::HelpMarker("勾选并完成后清空原有变量，X 轴为下标，Y 轴为元素值，仅重启或单次采样时更新。");
 
 			GuiHelper::formRow("连接数据点:");
 			ImGui::Checkbox("##connectPoints", &draft.connectPoints);
@@ -255,6 +266,7 @@ class PlotEditWindow
 	PlotHandler* plotHandler;
 	PlotGroupHandler* plotGroupHandler;
 	VariableHandler* variableHandler;
+	std::mutex& dataMutex;
 
 	Settings draft;
 	std::string automaticName;

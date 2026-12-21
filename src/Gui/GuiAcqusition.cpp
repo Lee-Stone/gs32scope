@@ -114,7 +114,7 @@ void Gui::acqusitionSettingsViewer()
 		}
 		ImGui::EndDisabled();
 		ImGui::SameLine();
-		ImGui::HelpMarker("保存工程并选择 ELF 后可切换。相对路径以工程文件所在目录为准。");
+		ImGui::HelpMarker("保存工程并选择 ELF 后可切换，相对路径以工程目录为准。");
 
 		GuiHelper::formRow("ELF 变化时刷新变量:");
 		ImGui::Checkbox("##refresh", &settings.refreshAddressesOnElfChange);
@@ -130,7 +130,7 @@ void Gui::acqusitionSettingsViewer()
 		ImGui::SetNextItemWidth(rowInputWidth(helpW));
 		ImGui::InputScalar("##sample", ImGuiDataType_U32, &settings.sampleFrequencyHz, NULL, NULL, "%u");
 		ImGui::SameLine();
-		ImGui::HelpMarker("最大采样频率。实际采样率取决于调试器硬件。");
+	ImGui::HelpMarker("最大采样频率，实际取决于调试器硬件。");
 		settings.sampleFrequencyHz = std::clamp(settings.sampleFrequencyHz, ViewerDataHandler::minSamplinFrequencyHz, ViewerDataHandler::maxSamplinFrequencyHz);
 
 		GuiHelper::formRow("视口宽度 [ms]:");
@@ -227,7 +227,7 @@ void Gui::acqusitionSettingsViewer()
 			}
 		}
 		ImGui::SameLine();
-		ImGui::HelpMarker("AI 代理 (MCP) 服务器的本地端口，默认 8765；端口被占用时会自动递增。");
+		ImGui::HelpMarker("MCP 本地端口，默认 8765，被占用时自动递增。");
 
 		GuiHelper::endForm();
 	}

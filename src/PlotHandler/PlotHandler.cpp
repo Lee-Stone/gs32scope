@@ -85,6 +85,8 @@ void PlotHandler::setMaxPoints(uint32_t maxPoints)
 	maxPoints = std::clamp<uint32_t>(maxPoints, 100, 1000000);
 	for (auto& [name, plt] : plotsMap)
 	{
+		if (plt->getArrayDisplay())
+			continue;
 		for (auto& [serName, ser] : plt->getSeriesMap())
 			if (ser->buffer)
 				ser->buffer->setMaxSize(maxPoints);
@@ -98,6 +100,8 @@ uint32_t PlotHandler::getBufferCount() const
 	uint32_t buffers = 0;
 	for (const auto& [name, plt] : plotsMap)
 	{
+		if (plt->getArrayDisplay())
+			continue;
 		/* time buffer, optional XY x-axis buffer and one buffer per series */
 		buffers += 2;
 		buffers += static_cast<uint32_t>(plt->getSeriesMap().size());
@@ -113,8 +117,12 @@ uint64_t PlotHandler::getUsedSampleBytes() const
 		if (plt->getXAxisSeries())
 			bytes += uint64_t(plt->getXAxisSeries()->getSize()) * sizeof(double);
 		for (const auto& [serName, ser] : plt->getSeriesMap())
+		{
 			if (ser->buffer)
 				bytes += uint64_t(ser->buffer->getSize()) * sizeof(double);
+			if (const auto array = ser->arrayValues.load())
+				bytes += array->size() * sizeof(double);
+		}
 	}
 	return bytes;
 }
@@ -127,8 +135,12 @@ uint64_t PlotHandler::getCapacityBytes() const
 		if (plt->getXAxisSeries())
 			bytes += uint64_t(plt->getXAxisSeries()->getMaxSize()) * sizeof(double);
 		for (const auto& [serName, ser] : plt->getSeriesMap())
+		{
 			if (ser->buffer)
 				bytes += uint64_t(ser->buffer->getMaxSize()) * sizeof(double);
+			if (const auto array = ser->arrayValues.load())
+				bytes += array->capacity() * sizeof(double);
+		}
 	}
 	return bytes;
 }

@@ -2,6 +2,7 @@
 #define _PLOT_HPP
 
 #include <array>
+#include <atomic>
 #include <optional>
 #include <functional>
 #include <map>
@@ -28,6 +29,7 @@ class Plot
 		Variable* var = nullptr;
 		displayFormat format = displayFormat::DEC;
 		std::unique_ptr<ScrollingBuffer<double>> buffer;
+		std::atomic<std::shared_ptr<const std::vector<double>>> arrayValues;
 		bool visible = true;
 
 		void addPointFromVar() { buffer->addPoint(var->getValue()); }
@@ -40,7 +42,7 @@ class Plot
 		TABLE = 2,
 		XY = 3
 	};
-	static constexpr std::array types{Type::CURVE, Type::BAR, Type::TABLE, Type::XY};
+	static constexpr std::array types{Type::CURVE, Type::TABLE, Type::XY, Type::BAR};
 	static const char* typeLabel(Type type);
 
 	enum class Domain : uint8_t
@@ -133,17 +135,19 @@ class Plot
 	uint32_t samplingRateLimit = 0;          /* 0 = Max, otherwise Hz */
 
 	/* Live view / cursor options. */
-	bool xAutoFollow = true;
+	bool xAutoFollow = false;
+	bool xAutoFit = false;     /* XY: continuous auto fit */
 	bool xShowLabel = true;
 	CursorMode cursorMode = CursorMode::X_ONLY;
 	bool snapToSample = false;
 
 	/* View automation for axis limits. */
-	bool yAutoFit = true;       /* continuous auto fit */
+	bool yAutoFit = false;      /* continuous auto fit */
 	bool yAutoFitOnce = false;  /* fit once after start */
 	bool yManualLimits = false;
 	double yManualMin = -0.1;
 	double yManualMax = 0.1;
+	bool xyHasFitData = false;
 
 	/* Trigger visualization. */
 	bool hasTriggerTime = false;
@@ -164,6 +168,9 @@ class Plot
 	void setAlias(const std::string& newAlias);
 	std::string getAlias() const;
 	bool addSeries(Variable* var);
+	bool acceptsSeries(const Variable& var) const;
+	bool getArrayDisplay() const { return arrayDisplay; }
+	void setArrayDisplay(bool enabled);
 	void clearTriggerView();
 	std::shared_ptr<Plot::Series> getSeries(const std::string& name);
 	std::map<std::string, std::shared_ptr<Plot::Series>>& getSeriesMap();
@@ -213,6 +220,7 @@ class Plot
 	Series xAxisSeries;
 	bool visibility = true;
 	Type type = Type::CURVE;
+	bool arrayDisplay = false;
 	Domain domain = Domain::ANALOG;
 	TraceVarType traceVarType = TraceVarType::F32;
 	bool isHoveredOver = false;

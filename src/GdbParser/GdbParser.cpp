@@ -1,7 +1,24 @@
 #include "GdbParser.hpp"
+#include <charconv>
+#include <limits>
+#include <string_view>
 #ifdef _WIN32
 #include <windows.h>
 #endif
+
+namespace
+{
+uint32_t readArrayLength(std::string_view suffix)
+{
+	if (suffix.size() < 3 || suffix.front() != '[' || suffix.back() != ']')
+		return 0;
+	suffix.remove_prefix(1);
+	suffix.remove_suffix(1);
+	uint32_t count = 0;
+	const auto result = std::from_chars(suffix.data(), suffix.data() + suffix.size(), count);
+	return result.ec == std::errc{} && result.ptr == suffix.data() + suffix.size() ? count : 0;
+}
+}
 
 GdbParser::GdbParser(VariableHandler* variableHandler, spdlog::logger* logger) : variableHandler(variableHandler), logger(logger)
 {
@@ -63,14 +80,16 @@ bool GdbParser::updateVariableMap(const std::string& elfPath)
 
 		var->setIsFound(false);
 		var->setType(Variable::Type::UNKNOWN);
+		var->setArrayLength(0);
 
-		auto maybeAddress = checkAddress(var->getTrackedName());
-		if (!maybeAddress.has_value())
+		const auto info = readVariable(var->getTrackedName());
+		if (!info)
 			continue;
 
 		var->setIsFound(true);
-		var->setAddress(maybeAddress.value());
-		var->setType(checkType(var->getTrackedName(), nullptr));
+		var->setAddress(info->address);
+		var->setType(info->type);
+		var->setArrayLength(info->arrayLength);
 	}
 
 	process.closePipes();
@@ -154,17 +173,15 @@ void GdbParser::parseVariableChunk(const std::string& chunk)
 
 void GdbParser::checkVariableType(std::string& name)
 {
-	auto maybeAddress = checkAddress(name);
-	if (!maybeAddress.has_value())
-		return;
-
 	std::string out;
-
-	if (checkType(name, &out) != Variable::Type::UNKNOWN)
+	const auto info = readVariable(name, &out);
+	if (!info)
+		return;
+	if (info->type != Variable::Type::UNKNOWN)
 	{
 		/* trivial type */
 		std::lock_guard<std::mutex> lock(mtx);
-		parsedData[name] = VariableData{maybeAddress.value(), true};
+		parsedData[name] = *info;
 	}
 	else
 	{
@@ -217,30 +234,67 @@ void GdbParser::checkVariableType(std::string& name)
 	}
 }
 
-Variable::Type GdbParser::checkType(const std::string& name, std::string* output)
+std::optional<GdbParser::VariableData> GdbParser::readVariable(const std::string& name, std::string* output)
+{
+	// "info variables" prints test[1000], but that expression refers to element 1000.
+	// Verify the declaration through GDB before replacing it with the base address.
+	const auto bracket = name.rfind('[');
+	if (bracket != std::string::npos)
+	{
+		const auto declaredLength = readArrayLength(std::string_view(name).substr(bracket));
+		if (declaredLength != 0)
+		{
+			const auto base = name.substr(0, bracket);
+			uint32_t arrayLength = 0;
+			const auto type = checkType(base, nullptr, arrayLength);
+			if (type != Variable::Type::UNKNOWN && arrayLength == declaredLength)
+				if (const auto address = checkAddress(base))
+					return VariableData{*address, type, arrayLength};
+		}
+	}
+
+	const auto address = checkAddress(name);
+	if (!address)
+		return std::nullopt;
+	uint32_t arrayLength = 0;
+	const auto type = checkType(name, output, arrayLength);
+	return VariableData{*address, type, arrayLength};
+}
+
+Variable::Type GdbParser::checkType(const std::string& name, std::string* output, uint32_t& arrayLength)
 {
 	auto out = process.executeCmd(std::string("ptype ") + name + std::string("\n"), "(gdb)");
 	if (output != nullptr)
 		*output = out;
-	auto start = out.find("=");
+	auto start = out.find("type = ");
+	if (start == std::string::npos)
+		return Variable::Type::UNKNOWN;
+	start += 7;
 	auto end = out.find("\\n", start);
 
-	auto line = out.substr(start + 2, end - start - 2);
+	auto line = out.substr(start, end - start);
 
 	logger->debug("CHECKING TYPE FOR LINE: {}", line);
 
-	/* remove const and volatile */
-	if (line.find("volatile ", 0) != std::string::npos)
-		line.erase(0, 9);
-	if (line.find("const ", 0) != std::string::npos)
-		line.erase(0, 6);
-	if (line.find("static const ", 0) != std::string::npos)
-		line.erase(0, 13);
-	if (line.find("enum {", 0) != std::string::npos)
+	while (line.starts_with("volatile ") || line.starts_with("const ") || line.starts_with("static "))
+		line.erase(0, line.find(' ') + 1);
+	if (line.starts_with("enum {"))
 		return Variable::Type::I32;
 
+	const auto bracket = line.find('[');
+	if (bracket != std::string::npos)
+	{
+		arrayLength = readArrayLength(std::string_view(line).substr(bracket));
+		if (arrayLength == 0)
+			return Variable::Type::UNKNOWN;
+		line.erase(bracket);
+		line.erase(line.find_last_not_of(' ') + 1);
+	}
 	if (!isTrivial.contains(line))
+	{
+		arrayLength = 0;
 		return Variable::Type::UNKNOWN;
+	}
 
 	return isTrivial.at(line);
 }
@@ -266,18 +320,18 @@ std::optional<uint32_t> GdbParser::checkAddress(const std::string& name)
 	/* +2 is to skip = and a space */
 	auto address = out2.substr(equalSignPos + 2, eol - equalSignPos - 2);
 
-	uint32_t addressValue = 0;
-
 	try
 	{
-		addressValue = stoi(address);
+		const auto value = std::stoll(address);
+		if (value >= std::numeric_limits<int32_t>::min() && value <= std::numeric_limits<uint32_t>::max())
+			return static_cast<uint32_t>(value);
 	}
 	catch (...)
 	{
-		logger->warn("stoi incorect argument: {}", address);
+		logger->warn("Invalid address for {}: {}", name, address);
 	}
 
-	return addressValue;
+	return std::nullopt;
 }
 
 std::map<std::string, GdbParser::VariableData> GdbParser::getParsedData()

@@ -16,15 +16,36 @@
 #include "IFileHandler.hpp"
 #include "Plot.hpp"
 #include "PlotGroupHandler.hpp"
+#include "Popup.hpp"
 #include "ViewerDataHandler.hpp"
 
 class PlotsTree
 {
    public:
-	PlotsTree(ViewerDataHandler* viewerDataHandler, PlotHandler* plotHandler, PlotGroupHandler* plotGroupHandler, VariableHandler* variableHandler, std::shared_ptr<PlotEditWindow> plotEditWindow, IFileHandler* fileHandler, spdlog::logger* logger) : viewerDataHandler(viewerDataHandler), plotHandler(plotHandler), plotGroupHandler(plotGroupHandler), variableHandler(variableHandler), plotEditWindow(plotEditWindow), fileHandler(fileHandler), logger(logger)
+	PlotsTree(ViewerDataHandler* viewerDataHandler, PlotHandler* plotHandler, PlotGroupHandler* plotGroupHandler, VariableHandler* variableHandler, std::shared_ptr<PlotEditWindow> plotEditWindow, IFileHandler* fileHandler, spdlog::logger* logger, Popup& popup) : viewerDataHandler(viewerDataHandler), plotHandler(plotHandler), plotGroupHandler(plotGroupHandler), variableHandler(variableHandler), plotEditWindow(plotEditWindow), fileHandler(fileHandler), logger(logger), popup(popup)
 	{
 		groupEditWindow = std::make_unique<GroupEditWindow>(plotGroupHandler);
 	}
+
+	void addDroppedVariables(Plot& plot, const ImGuiPayload& payload)
+	{
+		auto& selection = **static_cast<std::set<std::string>**>(payload.Data);
+		bool rejected = false;
+		for (const auto& name : selection)
+		{
+			if (!variableHandler->contains(name))
+				continue;
+			auto variable = variableHandler->getVariable(name);
+			if (plot.acceptsSeries(*variable))
+				plot.addSeries(variable.get());
+			else
+				rejected = true;
+		}
+		selection.clear();
+		if (rejected)
+			popup.show("提示", "请导入数组变量", 2.0f);
+	}
+
 	void draw(float totalHeight = -1.0f)
 	{
 		if (auto confirmed = plotEditWindow->takeConfirmedPlot())
@@ -232,7 +253,7 @@ class PlotsTree
 			std::optional<std::string> seriesNameToDelete = {};
 			for (auto& [name, ser] : plt->getSeriesMap())
 			{
-				ImGui::BeginDisabled(!ser->var->getIsCurrentlySampled() && viewerDataHandler->getState() == DataHandlerBase::State::RUN);
+				ImGui::BeginDisabled(!plt->getArrayDisplay() && !ser->var->getIsCurrentlySampled() && viewerDataHandler->getState() == DataHandlerBase::State::RUN);
 				ImGui::PushID(name.c_str());
 				ImGui::Checkbox("##seriesVisible", &ser->visible);
 				ImGui::PopID();
@@ -262,12 +283,7 @@ class PlotsTree
 		if (ImGui::BeginDragDropTarget())
 		{
 			if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("MY_DND"))
-			{
-				std::set<std::string>* selection = *(std::set<std::string>**)payload->Data;
-				for (const auto& name : *selection)
-					plt->addSeries(variableHandler->getVariable(name).get());
-				selection->clear();
-			}
+				addDroppedVariables(*plt, *payload);
 			ImGui::EndDragDropTarget();
 		}
 		ImGui::PopID();
@@ -288,6 +304,33 @@ class PlotsTree
 		if (!csvFile)
 		{
 			logger->info("Error opening the file: {}", path);
+			return;
+		}
+		if (plt->getArrayDisplay())
+		{
+			std::vector<std::shared_ptr<const std::vector<double>>> arrays;
+			size_t maximumLength = 0;
+			csvFile << "index";
+			for (const auto& [name, series] : plt->getSeriesMap())
+			{
+				auto snapshot = series->arrayValues.load();
+				if (snapshot)
+					maximumLength = std::max(maximumLength, snapshot->size());
+				arrays.push_back(std::move(snapshot));
+				csvFile << ',' << name;
+			}
+			csvFile << '\n';
+			for (size_t index = 0; index < maximumLength; ++index)
+			{
+				csvFile << index;
+				for (const auto& snapshot : arrays)
+				{
+					csvFile << ',';
+					if (snapshot && index < snapshot->size())
+						csvFile << (*snapshot)[index];
+				}
+				csvFile << '\n';
+			}
 			return;
 		}
 		uint32_t dataSize = plt->getXAxisSeries()->getSize();
@@ -312,6 +355,7 @@ class PlotsTree
 	{
 		auto dst = plotHandler->addPlot(newName);
 		dst->setType(source->getType());
+		dst->setArrayDisplay(source->getArrayDisplay());
 		dst->setXAxisVariable(source->getXAxisVariable());
 		dst->connectPoints = source->connectPoints;
 		dst->secondaryWriteEnabled = source->secondaryWriteEnabled;
@@ -321,6 +365,7 @@ class PlotsTree
 		dst->highlightThreshold = source->highlightThreshold;
 		dst->samplingRateLimit = source->samplingRateLimit;
 		dst->xAutoFollow = source->xAutoFollow;
+		dst->xAutoFit = source->xAutoFit;
 		dst->xShowLabel = source->xShowLabel;
 		dst->cursorMode = source->cursorMode;
 		dst->snapToSample = source->snapToSample;
@@ -331,7 +376,8 @@ class PlotsTree
 		dst->yManualMax = source->yManualMax;
 		for (auto& [name, ser] : source->getSeriesMap())
 		{
-			dst->addSeries(ser->var);
+			if (!dst->addSeries(ser->var))
+				continue;
 			auto newSer = dst->getSeries(name);
 			if (newSer)
 			{
@@ -612,17 +658,12 @@ class PlotsTree
 		ImGui::PushID(name.c_str());
 		if (ImGui::BeginPopupContextItem(name.c_str()))
 		{
-			if (ImGui::BeginMenu("新建"))
+			if (ImGui::MenuItem("新建采样组"))
+				onNewGroup();
+
+			if (ImGui::BeginMenu("新建组件"))
 			{
-				if (ImGui::MenuItem("采样组"))
-					onNewGroup();
-
-				if (ImGui::BeginMenu("组件"))
-				{
-					drawNewPlotTypes(group);
-					ImGui::EndMenu();
-				}
-
+				drawNewPlotTypes(group);
 				ImGui::EndMenu();
 			}
 
@@ -648,14 +689,9 @@ class PlotsTree
 		ImGui::PushID(name.c_str());
 		if (ImGui::BeginPopupContextItem(name.c_str()))
 		{
-			if (ImGui::BeginMenu("新建"))
+			if (ImGui::BeginMenu("新建组件"))
 			{
-				if (ImGui::BeginMenu("组件"))
-				{
-					drawNewPlotTypes(group);
-					ImGui::EndMenu();
-				}
-
+				drawNewPlotTypes(group);
 				ImGui::EndMenu();
 			}
 
@@ -689,4 +725,5 @@ class PlotsTree
 	StatisticsWindow statisticsWindow;
 	IFileHandler* fileHandler;
 	spdlog::logger* logger;
+	Popup& popup;
 };

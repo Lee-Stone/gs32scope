@@ -91,6 +91,7 @@ void VariableHandler::addNewVariable(std::string newName)
 		newVar->setTrackedName(copiedVar->getTrackedName());
 		newVar->setAddress(copiedVar->getAddress());
 		newVar->setType(copiedVar->getType());
+		newVar->setArrayLength(copiedVar->getArrayLength());
 		newVar->setShift(copiedVar->getShift());
 		newVar->setHighLevelType(copiedVar->getHighLevelType());
 		newVar->setIsFound(copiedVar->getIsFound());

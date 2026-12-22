@@ -39,6 +39,7 @@ class IDebugProbe
 	virtual ~IDebugProbe() = default;
 	virtual bool startAcqusition(const DebugProbeSettings& probeSettings, std::vector<std::pair<uint32_t, uint8_t>>& addressSizeVector, uint32_t samplingFreqency) = 0;
 	virtual bool stopAcqusition() = 0;
+	virtual void cancelIo() {}
 	virtual bool isValid() const = 0;
 	virtual std::string getTargetName() = 0;
 

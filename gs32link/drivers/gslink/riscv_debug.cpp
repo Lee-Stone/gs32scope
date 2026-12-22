@@ -515,15 +515,53 @@ int RiscvDebug::readMem(uint32_t addr, uint8_t* dst, uint32_t size) {
  * DMI 流水语义同 sbaReadBlock32; flush 后统一校验响应, 异常整体回退逐区域慢路径 */
 int RiscvDebug::readRegions(const MemRegion* regs, uint32_t count, uint8_t* out) {
     if (!count) return GS32_OK;
-    /* 阶段0: 预计算扫描总数(一次性预留 tdo 存储, 防 vector 扩容致指针失效)。
+    /* 阶段0a: 按地址排序并合并严格相邻/重叠区域，充分利用 SBA autoincrement 突发读
+     * (例如 5 个连续 float 合并为单次 20B 突发: 从 17 笔 DMI 降至 9 笔，且显著缩小变量间时间差) */
+    struct ReqMap { uint32_t addr; uint32_t size; uint32_t outOff; };
+    std::vector<ReqMap> sortedReqs;
+    sortedReqs.reserve(count);
+    uint32_t outOff = 0;
+    for (uint32_t r = 0; r < count; ++r) {
+        if (regs[r].size)
+            sortedReqs.push_back({regs[r].addr, regs[r].size, outOff});
+        outOff += regs[r].size;
+    }
+    if (sortedReqs.empty()) return GS32_OK;
+    std::sort(sortedReqs.begin(), sortedReqs.end(), [](const ReqMap& a, const ReqMap& b) {
+        return a.addr < b.addr || (a.addr == b.addr && a.size > b.size);
+    });
+
+    struct MergedRegion { uint32_t addr; uint32_t size; uint32_t bufOff; };
+    std::vector<MergedRegion> merged;
+    merged.reserve(sortedReqs.size());
+    uint32_t mergedTotal = 0;
+    for (const auto& req : sortedReqs) {
+        const uint64_t reqEnd = (uint64_t)req.addr + req.size;
+        if (!merged.empty()) {
+            auto& back = merged.back();
+            const uint64_t backEnd = (uint64_t)back.addr + back.size;
+            if (req.addr <= backEnd) {
+                if (reqEnd > backEnd) {
+                    const uint32_t extend = (uint32_t)(reqEnd - backEnd);
+                    back.size += extend;
+                    mergedTotal += extend;
+                }
+                continue;
+            }
+        }
+        merged.push_back({req.addr, req.size, mergedTotal});
+        mergedTotal += req.size;
+    }
+    std::vector<uint8_t> mergedBuf(mergedTotal);
+
+    /* 阶段0b: 预计算扫描总数(一次性预留 tdo 存储, 防 vector 扩容致指针失效)。
      * 突发模式(支持 autoincrement+readondata 时): 每连续段 = 1 笔 W 起始地址 +
      * N 笔 R sbdata0(每读自动触发下一地址读) + 1 笔 NOP 取末字, 计 N+2;
      * 普通模式: 每单元 3 笔(W addr / R data / NOP) */
     size_t nScans = 0;
     int width = curSbAccess_;
-    for (uint32_t r = 0; r < count; ++r) {
-        const uint32_t addr = regs[r].addr, size = regs[r].size;
-        if (!size) continue;
+    for (const auto& m : merged) {
+        const uint32_t addr = m.addr, size = m.size;
         const uint32_t head = std::min((4 - (addr & 3)) & 3u, size);
         const uint32_t words = (size - head) / 4;
         const uint32_t tail = size - head - words * 4;
@@ -588,21 +626,20 @@ int RiscvDebug::readRegions(const MemRegion* regs, uint32_t count, uint8_t* out)
         return emit(dr41(DMI_OP_NOP, 0, 0), dst + (units - 1) * ub, (uint8_t)ub);
     };
 
-    /* 阶段1: 全部扫描进批量缓冲 */
+    /* 阶段1: 全部合并后区域扫描进批量缓冲 */
     j_.beginBatch();
-    uint8_t* p = out;
     bool ok = true;
-    for (uint32_t r = 0; r < count && ok; ++r) {
-        const uint32_t addr = regs[r].addr;
-        const uint32_t size = regs[r].size;
-        if (!size) continue;
+    for (const auto& m : merged) {
+        if (!ok) break;
+        const uint32_t addr = m.addr;
+        const uint32_t size = m.size;
+        uint8_t* p = mergedBuf.data() + m.bufOff;
         const uint32_t head = std::min((4 - (addr & 3)) & 3u, size);
         const uint32_t words = (size - head) / 4;
         const uint32_t tail = size - head - words * 4;
         ok = emitSeg(addr, head, 0, p, 1);
         if (ok) ok = emitSeg(addr + head, words, 2, p + head, 4);
         if (ok) ok = emitSeg(addr + head + words * 4, tail, 0, p + head + words * 4, 1);
-        p += size;
     }
     /* 批末 sberror 检查扫描(突发模式): R SBCS + NOP(其 tdo 即 sbcs 值) */
     if (ok) {
@@ -687,7 +724,16 @@ int RiscvDebug::readRegions(const MemRegion* regs, uint32_t count, uint8_t* out)
                 }
                 q += regs[r].size;
             }
+            return GS32_OK;
         }
+    }
+    /* 将合并缓冲中的数据按原始请求顺序回填至调用方 out */
+    size_t mi = 0;
+    for (const auto& req : sortedReqs) {
+        while (mi + 1 < merged.size() && (uint64_t)merged[mi].addr + merged[mi].size <= req.addr)
+            ++mi;
+        const uint32_t delta = req.addr - merged[mi].addr;
+        memcpy(out + req.outOff, mergedBuf.data() + merged[mi].bufOff + delta, req.size);
     }
     return GS32_OK;
 }

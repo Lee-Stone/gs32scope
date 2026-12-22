@@ -22,6 +22,7 @@ class SerialDebugProbe : public IDebugProbe
 	bool startAcqusition(const DebugProbeSettings& settings, std::vector<std::pair<uint32_t, uint8_t>>& entries,
 						 uint32_t frequency) override;
 	bool stopAcqusition() override;
+	void cancelIo() override;
 	bool isValid() const override { return isRunning.load(); }
 	std::string getTargetName() override { return "RISC-V"; }
 	std::optional<varEntryType> readSingleEntry() override { return std::nullopt; }
@@ -43,7 +44,10 @@ class SerialDebugProbe : public IDebugProbe
 	void appendAddress(uint32_t address);
 
 	void* port_ = nullptr;
+	std::atomic<void*> activeWinHandle_{nullptr};
+	std::atomic<bool> abortRequested_{false};
 	bool ftdi_ = false;
+	bool lastIoError_ = false;
 	uint8_t previousLatency_ = 0;
 	std::string elfPath_;
 	std::string gdb_;

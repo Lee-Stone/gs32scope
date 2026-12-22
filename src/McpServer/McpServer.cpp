@@ -186,15 +186,13 @@ void McpServer::stop()
 	if (!running_.load() && !acceptThread_.joinable())
 		return;
 	running_.store(false);
+#ifdef _WIN32
+	const auto sock = listenSocket_.exchange(0);
+	if (sock)
+		closesocket(static_cast<SOCKET>(sock));
+#endif
 	if (acceptThread_.joinable())
 		acceptThread_.join();
-#ifdef _WIN32
-	if (listenSocket_.load())
-	{
-		closesocket(static_cast<SOCKET>(listenSocket_.load()));
-		listenSocket_.store(0);
-	}
-#endif
 	port_.store(0);
 }
 
@@ -222,7 +220,7 @@ void McpServer::acceptLoop()
 		if (client == INVALID_SOCKET)
 			continue;
 
-		DWORD timeout = 5000;
+		DWORD timeout = 1000;
 		setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
 
 		std::string request;

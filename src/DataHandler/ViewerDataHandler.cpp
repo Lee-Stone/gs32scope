@@ -10,10 +10,53 @@
 #include <string>
 #include <unordered_set>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <mmsystem.h>
+#endif
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#include <immintrin.h>
+#endif
+
 namespace
 {
 constexpr uint32_t kMaxPointsPerBuffer = 200000;
 constexpr uint32_t kMinPointsPerBuffer = 100;
+
+struct SamplingTimingGuard
+{
+	bool active = false;
+	void enable()
+	{
+		if (active)
+			return;
+#ifdef _WIN32
+		timeBeginPeriod(1);
+		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+#endif
+		active = true;
+	}
+	void disable()
+	{
+		if (!active)
+			return;
+#ifdef _WIN32
+		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+		timeEndPeriod(1);
+#endif
+		active = false;
+	}
+	~SamplingTimingGuard() { disable(); }
+};
+
+inline void cpuRelax()
+{
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+	_mm_pause();
+#else
+	std::this_thread::yield();
+#endif
+}
 
 bool isReadableVariable(const Variable* variable)
 {
@@ -27,6 +70,8 @@ ViewerDataHandler::ViewerDataHandler(PlotGroupHandler* plotGroupHandler, Variabl
 }
 ViewerDataHandler::~ViewerDataHandler()
 {
+	if (debugProbe)
+		debugProbe->cancelIo();
 	if (dataHandle.joinable())
 		dataHandle.join();
 }
@@ -272,42 +317,51 @@ void ViewerDataHandler::handleTrigger(double timestamp)
 
 void ViewerDataHandler::updateVariables(double timestamp, const std::unordered_map<uint32_t, double>& values)
 {
-	/* get raw values and put them into variables based on addresses */
-	for (std::shared_ptr<Variable> var : *variableHandler)
-	{
-		if (const auto raw = values.find(var->getAddress()); raw != values.end())
-			var->setRawValue(raw->second);
-	}
-
 	const bool shouldLog = settings.shouldLog;
-	for (const auto& var : *variableHandler)
-	{
-		if (!values.contains(var->getAddress()))
-			continue;
-		const double value = var->transformToDouble();
-		if (shouldLog)
-			csvEntry[var->getName()] = value;
-	}
-
 	const uint32_t effectiveHz = getEffectiveSamplingFrequencyHz();
-	for (auto plot : *plotHandler)
 	{
 		std::lock_guard<std::mutex> lock(*mtx);
-		if (plot->getArrayDisplay())
-			continue;
-		bool due = true;
-		uint32_t& counter = plotTickCounters_[plot.get()];
-		if (plot->samplingRateLimit > 0 && plot->samplingRateLimit < effectiveHz)
+		for (const std::shared_ptr<Variable>& var : *variableHandler)
 		{
-			const uint32_t divisor = std::max(1u, static_cast<uint32_t>(std::lround(double(effectiveHz) / double(plot->samplingRateLimit))));
-			due = (counter % divisor) == 0;
+			if (const auto raw = values.find(var->getAddress()); raw != values.end())
+			{
+				var->setRawValue(raw->second);
+				const double value = var->transformToDouble();
+				if (shouldLog)
+					csvEntry[var->getName()] = value;
+			}
 		}
-		counter++;
-		if (!due)
-			continue;
 
-		plot->updateSeries();
-		plot->addTimePoint(timestamp);
+		auto updatePlot = [&](const std::shared_ptr<Plot>& plot)
+		{
+			if (!plot || plot->getArrayDisplay())
+				return;
+			bool due = true;
+			uint32_t& counter = plotTickCounters_[plot.get()];
+			if (plot->samplingRateLimit > 0 && plot->samplingRateLimit < effectiveHz)
+			{
+				const uint32_t divisor = std::max(1u, static_cast<uint32_t>(std::lround(double(effectiveHz) / double(plot->samplingRateLimit))));
+				due = (counter % divisor) == 0;
+			}
+			counter++;
+			if (!due)
+				return;
+
+			plot->updateSeries();
+			plot->addTimePoint(timestamp);
+		};
+
+		if (auto activeGroup = plotGroupHandler->getActiveGroup())
+		{
+			for (auto& [name, plotElem] : *activeGroup)
+				if (plotElem.visibility)
+					updatePlot(plotElem.plot);
+		}
+		else
+		{
+			for (auto plot : *plotHandler)
+				updatePlot(plot);
+		}
 	}
 
 	if (shouldLog)
@@ -323,6 +377,7 @@ void ViewerDataHandler::dataHandler()
 	bool acquisitionStarted = false;
 	std::vector<ArrayCapture> pendingArrays;
 	std::unordered_map<uint32_t, double> rawValues;
+	SamplingTimingGuard timingGuard;
 
 	while (!done)
 	{
@@ -380,8 +435,8 @@ void ViewerDataHandler::dataHandler()
 				const auto interval = std::chrono::duration_cast<Clock::duration>(
 					std::chrono::duration<double>(1.0 / getEffectiveSamplingFrequencyHz()));
 				nextSampleAt += interval;
-				// After a late transfer or scheduler stall, do not poll again in a catch-up burst.
-				if (nextSampleAt - readStarted < interval * 3 / 4)
+				// After a major transfer or scheduler stall, avoid catch-up bursts while preserving the grid on minor jitter.
+				if (nextSampleAt - readStarted < interval / 4)
 					nextSampleAt = readStarted + interval;
 
 				/* sample by address in one probe transaction when supported */
@@ -417,6 +472,16 @@ void ViewerDataHandler::dataHandler()
 				lastT = timestamp;
 				haveSample = true;
 			}
+			else
+			{
+				const auto remaining = nextSampleAt - readStarted;
+				if (remaining > std::chrono::milliseconds(2))
+					std::this_thread::sleep_for(remaining - std::chrono::microseconds(1500));
+				else if (remaining > std::chrono::microseconds(150))
+					std::this_thread::yield();
+				else
+					cpuRelax();
+			}
 		}
 		else if (!stateChangeOrdered)
 			std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -441,6 +506,7 @@ void ViewerDataHandler::dataHandler()
 				else
 				{
 					acquisitionStarted = true;
+					timingGuard.enable();
 					applySampleMemoryLimit();
 					if (!sampleList.empty())
 						prepareCSVFile();
@@ -467,8 +533,9 @@ void ViewerDataHandler::dataHandler()
 			}
 			else
 			{
-				if (acquisitionStarted)
+				if (acquisitionStarted && debugProbe)
 					debugProbe->stopAcqusition();
+				timingGuard.disable();
 				acquisitionStarted = false;
 				pendingArrays.clear();
 				waitingForTrigger_.store(false);
@@ -478,6 +545,12 @@ void ViewerDataHandler::dataHandler()
 			stateChangeOrdered = false;
 		}
 	}
+
+	if (acquisitionStarted && debugProbe)
+		debugProbe->stopAcqusition();
+	timingGuard.disable();
+	acquisitionStarted = false;
+	csvStreamer->finishLogging();
 }
 
 void ViewerDataHandler::createSampleList()

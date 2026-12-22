@@ -14,7 +14,8 @@
 - **SBA 错误清除**：`sberror[14:12]` 与 `sbbusyerror[22]` 是 W1C，必须**独立写一笔**清除，不能混在配置字里。
 - **突发读**：`sbautoincrement`（bit16）+ `sbreadondata`（bit15）已实测支持；末次读存在“段末+1 越界读”副作用，批末需追加读 `SBCS` + NOP 检查 `sberror`，出错则 W1C 并回退慢路径。
 - **访问宽度与寄存器**：支持 8/16/32-bit（不支持 64/128-bit）；`SBDATA0` 地址为 `0x3C`（`0x3D` 为 `sbdata1` 高 32 位，32 位系统恒 0）。
-- **1000 Hz 轮询节拍**：读请求落后时重排下一次读取而非追赶过去时隙；第一笔 JTAG 诊断结束后对正时钟，其余样本按读事务中点打时间戳；即使 CSV 关闭也必须调用 `transformToDouble()` 更新数值。
+- **1000 Hz 轮询节拍与突发合并**：`riscv_debug.cpp` 的 `readRegions()` 对相邻或重叠地址区间合并为单次 SBA 自增突发读取，大幅减少 DMI 扫描次数与变量间撕裂窗口；`ftdi_jtag.cpp` 仅在 `flushBatch()` 末尾发一次 `0x87` 避免逐扫描 USB 分片；采集期启用 `timeBeginPeriod(1)` + `THREAD_PRIORITY_ABOVE_NORMAL` 并将 `ScrollingBuffer::copyData()` 改为增量环形拷贝以缩短持锁时间；读请求落后时重排下一次读取而非追赶过去时隙，第一笔 JTAG 诊断结束后对正时钟，其余样本按读事务中点打时间戳；即使 CSV 关闭也必须调用 `transformToDouble()` 更新数值。
+- **FTDI / DLL 卸载防死锁（关键避坑）**：切勿在析构函数或进程退出 `atexit` 阶段调用 `FreeLibrary(ftd2xx.dll)` / `FreeLibrary(gs32link_gslink.dll)`，否则 Windows 加载器锁与 `ftdibus.sys` 内核等待会形成无法被 `taskkill /F` 杀掉的僵尸进程并长期占用 FTDI/COM 口。D2XX/libftdi API 需保持进程级单例缓存；退出时先调用 `debugProbe->cancelIo()`（`CancelIoEx` / `PurgeComm` / `FT_Purge`），再在 `spdlog::shutdown()` 之前完成所有工作线程与探测对象的析构；枚举 FTDI 通道时跳过 `flags & 1`（已被打开的通道）。
 
 ### 1.2 SERIAL 协议 1.2（`SerialDebugProbe.cpp` & `gs32link/drivers/GS32Scope`）
 - **握手符号**：`volatile const GS32Scope_DriverInfo ____serialDriverSettings = {1u, 2u, GS32SCOPE_MAX_VARIABLES};`（3 个 `uint32_t`），驱动内部 `permitted()` 自动放行只读，确保 `--gc-sections` 不会裁掉且上位机可通过 GDB 解析其地址。
@@ -38,6 +39,7 @@
 - **柱状图拖放崩溃避坑**：柱状图绘制帧内拖放会修改变量列表，必须在消费完已生成的位置/数值数组后再处理拖放，避免越界。
 - **曲线跟随与坐标轴**：曲线 `followTime` 仅控制时间轴滚动，`x_auto_follow` 控制跟随时是否采用配置视口宽度；XY 图 X 轴使用独立 `x_auto_fit`；新建曲线/XY 默认关闭 X/Y 自动适应，采样中点击或滚轮暂停跟随，双击按当前量程恢复滚动，停止保持量程。
 - **XY 数组显示**：ELF 一维数组通过 GDB 解析元素类型与长度，使用 `&arr` 作为首元素地址（不是 `&arr[N]`）；切换数组模式以点击「完成」为提交点并清空原绑定；启动或单次采样分块读取整组数组并发布快照，连续循环不重复读取。
+- **多窗格布局持久化**：`GuiPlots.cpp` 首次停靠窗口必须使用 `ImGuiCond_FirstUseEver`（不能用 `ImGuiCond_Once`），否则每次重启都会把 `imgui.ini` 里保存的多窗格分屏布局重置回单一主停靠区。
 - **第三方中文化保留**：`third_party/implot/implot.cpp` 已做右键菜单中文化、`third_party/imgui/imgui.cpp` 调整了 `DOCKING_SPLITTER_SIZE = 6.0f`，升级第三方库时注意保留补丁。
 
 ---

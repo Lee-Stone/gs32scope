@@ -57,7 +57,8 @@ Gs32JtagProbe::Gs32JtagProbe(spdlog::logger* logger) : logger_(logger) {}
 Gs32JtagProbe::~Gs32JtagProbe()
 {
 	stopAcqusition();
-	unloadLibrary();
+	/* Keep gs32link_gslink.dll (and its FTDI D2XX dependency) loaded for process lifetime
+	 * so process exit never triggers FreeLibrary deadlocks on ftd2xx.dll. */
 }
 
 bool Gs32JtagProbe::loadLibrary()
@@ -247,9 +248,9 @@ bool Gs32JtagProbe::readMemoryBatch(const std::vector<std::pair<uint32_t, uint8_
 		regions.push_back({addr, size});
 		total += size;
 	}
-	std::vector<uint8_t> buf(total);
+	batchBuf_.resize(total);
 	const int rc = a.read(h, regions.data(), uint32_t(regions.size()),
-						  buf.data(), total, 0);
+						  batchBuf_.data(), total, 0);
 	if (rc != GS32_OK)
 	{
 		const char* e = a.lastError(h);
@@ -259,7 +260,7 @@ bool Gs32JtagProbe::readMemoryBatch(const std::vector<std::pair<uint32_t, uint8_
 	uint32_t off = 0;
 	for (const auto& [addr, size] : entries)
 	{
-		out[addr] = double(bytesToU32(buf.data() + off, size));
+		out[addr] = double(bytesToU32(batchBuf_.data() + off, size));
 		off += size;
 	}
 	return true;

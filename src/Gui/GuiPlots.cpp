@@ -338,7 +338,7 @@ void Gui::drawPlotWindow(std::shared_ptr<Plot> plot)
 	const std::string windowName = plot->getName();
 	const bool firstTime = !seenWindows.contains(windowName);
 	if (firstTime && mainDockSpaceId_)
-		ImGui::SetNextWindowDockID(mainDockSpaceId_, ImGuiCond_Once);
+		ImGui::SetNextWindowDockID(mainDockSpaceId_, ImGuiCond_FirstUseEver);
 
 	ImGuiWindowClass plotClass;
 	plotClass.DockNodeFlagsOverrideSet = ImGuiDockNodeFlags_NoWindowMenuButton | ImGuiDockNodeFlags_NoCloseButton;

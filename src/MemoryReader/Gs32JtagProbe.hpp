@@ -45,6 +45,7 @@ class Gs32JtagProbe : public IDebugProbe
 	mutable std::mutex stateMtx_;
 	std::string lastError_;
 	spdlog::logger* logger_ = nullptr;
+	std::vector<uint8_t> batchBuf_;
 };
 
 #endif

@@ -39,6 +39,7 @@ struct FtdiUart
 {
 	using Status = ULONG;
 	using Transfer = Status (WINAPI*)(HANDLE, void*, DWORD, DWORD*);
+	using InfoDetail = Status (WINAPI*)(DWORD, DWORD*, DWORD*, DWORD*, DWORD*, char*, char*, HANDLE*);
 
 	template <typename Fn> Fn load(const char* name) const
 	{
@@ -47,6 +48,7 @@ struct FtdiUart
 
 	HMODULE module = LoadLibraryExW(L"ftd2xx.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
 	Status (WINAPI* list)(DWORD*) = load<decltype(list)>("FT_CreateDeviceInfoList");
+	InfoDetail detail = load<InfoDetail>("FT_GetDeviceInfoDetail");
 	Status (WINAPI* open)(int, HANDLE*) = load<decltype(open)>("FT_Open");
 	Status (WINAPI* close)(HANDLE) = load<decltype(close)>("FT_Close");
 	Status (WINAPI* comNumber)(HANDLE, LONG*) = load<decltype(comNumber)>("FT_GetComPortNumber");
@@ -60,11 +62,10 @@ struct FtdiUart
 	Transfer read = load<Transfer>("FT_Read");
 	Transfer write = load<Transfer>("FT_Write");
 
-	~FtdiUart()
-	{
-		if (module)
-			FreeLibrary(module);
-	}
+	/* Do not call FreeLibrary(ftd2xx.dll) during static process teardown:
+	 * unloading FTDI D2XX inside atexit can deadlock ftdibus.sys / loader lock
+	 * and leave a zombie process holding the COM port. */
+	~FtdiUart() = default;
 
 	HANDLE connect(int requested, uint32_t speed, uint8_t& savedLatency) const
 	{
@@ -74,18 +75,27 @@ struct FtdiUart
 			return nullptr;
 		for (DWORD index = 0; index < count; ++index)
 		{
+			if (detail)
+			{
+				DWORD flags = 0, type = 0, id = 0, location = 0;
+				char serial[16] = {}, description[64] = {};
+				HANDLE existing = nullptr;
+				if (detail(index, &flags, &type, &id, &location, serial, description, &existing) == 0 && (flags & 1u) != 0)
+					continue;
+			}
 			HANDLE device = nullptr;
 			if (open(static_cast<int>(index), &device) != 0)
 				continue;
 			LONG com = -1;
 			if (comNumber(device, &com) == 0 && com == requested)
 			{
-				const auto timeout = 180u + (255u * 10000u) / speed;
+				const auto timeout = 150u + (255u * 10000u) / speed;
 				if (baud(device, speed) == 0 && format(device, 8, 0, 0) == 0 &&
 					flow(device, 0, 0, 0) == 0 && timeouts(device, timeout, timeout) == 0 &&
 					purge(device, 3) == 0 && getLatency(device, &savedLatency) == 0 &&
 					(setLatency(device, 1) == 0 || setLatency(device, 2) == 0))
 					return device;
+				purge(device, 3);
 				close(device);
 				break;
 			}
@@ -139,6 +149,8 @@ std::vector<std::string> SerialDebugProbe::getConnectedDevices()
 
 bool SerialDebugProbe::open(const DebugProbeSettings& settings)
 {
+	abortRequested_.store(false);
+	lastIoError_ = false;
 	if (!portNumber(settings.serialPort) || settings.serialBaud == 0)
 	{
 		lastErrorMsg = "请选择串口并设置波特率。";
@@ -149,6 +161,7 @@ bool SerialDebugProbe::open(const DebugProbeSettings& settings)
 	if (port_)
 	{
 		ftdi_ = true;
+		activeWinHandle_.store(nullptr);
 		return true;
 	}
 	const auto name = "\\\\.\\" + settings.serialPort;
@@ -159,6 +172,8 @@ bool SerialDebugProbe::open(const DebugProbeSettings& settings)
 		return false;
 	}
 	port_ = handle;
+	activeWinHandle_.store(handle);
+	SetupComm(handle, 4096, 4096);
 	DCB dcb = {};
 	dcb.DCBlength = sizeof(dcb);
 	if (!GetCommState(handle, &dcb))
@@ -177,11 +192,11 @@ bool SerialDebugProbe::open(const DebugProbeSettings& settings)
 	dcb.fDtrControl = DTR_CONTROL_DISABLE;
 	dcb.fRtsControl = RTS_CONTROL_DISABLE;
 	COMMTIMEOUTS timeouts = {};
-	timeouts.ReadIntervalTimeout = 100;
+	timeouts.ReadIntervalTimeout = 20;
 	timeouts.ReadTotalTimeoutMultiplier = 10000 / settings.serialBaud;
-	timeouts.ReadTotalTimeoutConstant = 180;
+	timeouts.ReadTotalTimeoutConstant = 150;
 	timeouts.WriteTotalTimeoutMultiplier = timeouts.ReadTotalTimeoutMultiplier;
-	timeouts.WriteTotalTimeoutConstant = 180;
+	timeouts.WriteTotalTimeoutConstant = 150;
 	if (!SetCommState(handle, &dcb) || !SetCommTimeouts(handle, &timeouts) ||
 		!PurgeComm(handle, PURGE_RXCLEAR | PURGE_TXCLEAR))
 	{
@@ -199,19 +214,27 @@ bool SerialDebugProbe::open(const DebugProbeSettings& settings)
 void SerialDebugProbe::close()
 {
 #ifdef _WIN32
+	activeWinHandle_.store(nullptr);
 	if (port_)
 	{
 		if (ftdi_)
 		{
-			ftdiUart().setLatency(port_, previousLatency_);
+			ftdiUart().purge(port_, 3);
+			if (!lastIoError_ && previousLatency_ > 0)
+				ftdiUart().setLatency(port_, previousLatency_);
 			ftdiUart().close(port_);
 		}
 		else
+		{
+			CancelIoEx(port_, nullptr);
+			PurgeComm(port_, PURGE_RXABORT | PURGE_TXABORT | PURGE_RXCLEAR | PURGE_TXCLEAR);
 			CloseHandle(port_);
+		}
 	}
 #endif
 	port_ = nullptr;
 	ftdi_ = false;
+	lastIoError_ = false;
 	isRunning.store(false);
 }
 
@@ -230,7 +253,7 @@ void SerialDebugProbe::appendAddress(uint32_t address)
 bool SerialDebugProbe::exchange(std::span<uint8_t> response)
 {
 #ifdef _WIN32
-	if (!port_)
+	if (!port_ || abortRequested_.load())
 	{
 		lastErrorMsg = "串口未连接。";
 		return false;
@@ -245,6 +268,7 @@ bool SerialDebugProbe::exchange(std::span<uint8_t> response)
 		WriteFile(port_, request_.data(), sendSize, &written, nullptr) != FALSE;
 	if (!sent || written != sendSize)
 	{
+		lastIoError_ = true;
 		lastErrorMsg = "串口发送失败，请检查连接。";
 		return false;
 	}
@@ -254,6 +278,7 @@ bool SerialDebugProbe::exchange(std::span<uint8_t> response)
 		ReadFile(port_, response.data(), replySize, &received, nullptr) != FALSE;
 	if (!read || received != replySize)
 	{
+		lastIoError_ = true;
 		lastErrorMsg = received ? "串口返回的数据不完整。" : "串口未收到目标响应，请检查接线、波特率和板端程序。";
 		return false;
 	}
@@ -308,7 +333,21 @@ std::optional<SerialDebugProbe::DriverInfo> SerialDebugProbe::identify(const Deb
 	for (uint32_t i = 0; i < info.size(); ++i)
 	{
 		const Entry field{*address + i * 4, 4};
-		if (!readVariables(std::span(&field, 1)))
+		bool ok = readVariables(std::span(&field, 1));
+		if (!ok && i == 0 && !abortRequested_.load())
+		{
+			/* Retry once after purging in case a glitch byte occurred when opening the port. */
+#ifdef _WIN32
+			if (ftdi_)
+				ftdiUart().purge(port_, 3);
+			else
+				PurgeComm(port_, PURGE_RXCLEAR | PURGE_TXCLEAR);
+			Sleep(10);
+#endif
+			lastIoError_ = false;
+			ok = readVariables(std::span(&field, 1));
+		}
+		if (!ok)
 		{
 			close();
 			return std::nullopt;
@@ -352,8 +391,18 @@ bool SerialDebugProbe::startAcqusition(const DebugProbeSettings& settings, std::
 	return true;
 }
 
+void SerialDebugProbe::cancelIo()
+{
+	abortRequested_.store(true);
+#ifdef _WIN32
+	if (void* winHandle = activeWinHandle_.load())
+		CancelIoEx(winHandle, nullptr);
+#endif
+}
+
 bool SerialDebugProbe::stopAcqusition()
 {
+	cancelIo();
 	std::lock_guard lock(mtx);
 	close();
 	return true;

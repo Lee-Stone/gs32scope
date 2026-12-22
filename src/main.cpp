@@ -43,21 +43,25 @@ int main(int argc, char** argv)
 
 	auto loggerPtr = logger.get();
 
-	PlotGroupHandler plotGroupHandler;
-	VariableHandler variableHandler;
-	PlotHandler plotHandler;
-
-	ViewerDataHandler viewerDataHandler(&plotGroupHandler, &variableHandler, &plotHandler, done, &mtx, loggerPtr);
-
-	ConfigHandler configHandler("", &plotHandler, &plotGroupHandler, &variableHandler, &viewerDataHandler, loggerPtr);
-	NFDFileHandler fileHandler;
-
-	Gui gui(&plotHandler, &variableHandler, &configHandler, &plotGroupHandler, &fileHandler, &viewerDataHandler, done, &mtx, loggerPtr, projectPath);
-
-	while (!done)
 	{
-		std::this_thread::sleep_for(std::chrono::seconds(1));
+		PlotGroupHandler plotGroupHandler;
+		VariableHandler variableHandler;
+		PlotHandler plotHandler;
+
+		ViewerDataHandler viewerDataHandler(&plotGroupHandler, &variableHandler, &plotHandler, done, &mtx, loggerPtr);
+
+		ConfigHandler configHandler("", &plotHandler, &plotGroupHandler, &variableHandler, &viewerDataHandler, loggerPtr);
+		NFDFileHandler fileHandler;
+
+		Gui gui(&plotHandler, &variableHandler, &configHandler, &plotGroupHandler, &fileHandler, &viewerDataHandler, done, &mtx, loggerPtr, projectPath);
+
+		while (!done)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		}
+		viewerDataHandler.setState(DataHandlerBase::State::STOP);
 	}
+
 	logger->info("Closing GS32Scope!");
 	logger->flush();
 	spdlog::shutdown();
@@ -78,6 +82,7 @@ void prepareLogger()
 	spdlog::sinks_init_list sinkList = {std::make_shared<spdlog::sinks::stdout_color_sink_mt>(),
 										std::make_shared<spdlog::sinks::rotating_file_sink_mt>(logDirectory, 5 * 1024 * 1024, 10)};
 	logger = std::make_shared<spdlog::logger>("logger", sinkList.begin(), sinkList.end());
+	logger->flush_on(spdlog::level::info);
 	spdlog::register_logger(logger);
 }
 

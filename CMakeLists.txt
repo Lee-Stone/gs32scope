@@ -139,7 +139,7 @@ if(WIN32)
     target_link_libraries(GS32Scope PRIVATE
         ${CMAKE_SOURCE_DIR}/third_party/GLFW/lib/windows/glfw3.dll
         ${CMAKE_SOURCE_DIR}/third_party/spdlog/lib/windows/libspdlog.dll
-        opengl32 ws2_32 nfd -static-libstdc++ -static-libgcc)
+        opengl32 ws2_32 winmm nfd -static-libstdc++ -static-libgcc)
     add_custom_command(TARGET GS32Scope POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             ${CMAKE_SOURCE_DIR}/third_party/GLFW/lib/windows/glfw3.dll

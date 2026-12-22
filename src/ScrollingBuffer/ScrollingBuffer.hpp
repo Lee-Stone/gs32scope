@@ -25,6 +25,7 @@ class ScrollingBuffer
 		offset = (offset + 1) % maxSize;
 		if (offset == 0)
 			isFull = true;
+		++totalWritten;
 	}
 
 	uint32_t getSize() const
@@ -42,8 +43,29 @@ class ScrollingBuffer
 	{
 		std::lock_guard<std::mutex> lock(mtx);
 		const uint32_t size = isFull ? maxSize : offset;
-		if (size > 0)
+		if (size == 0 || totalWritten == copiedUpTo)
+			return;
+		const uint64_t delta = totalWritten - copiedUpTo;
+		if (delta >= size)
+		{
 			std::memcpy(dataCopy.data(), data.data(), size * sizeof(data[0]));
+		}
+		else
+		{
+			const uint32_t count = static_cast<uint32_t>(delta);
+			const uint32_t start = (offset + maxSize - count) % maxSize;
+			if (start + count <= maxSize)
+			{
+				std::memcpy(dataCopy.data() + start, data.data() + start, count * sizeof(data[0]));
+			}
+			else
+			{
+				const uint32_t first = maxSize - start;
+				std::memcpy(dataCopy.data() + start, data.data() + start, first * sizeof(data[0]));
+				std::memcpy(dataCopy.data(), data.data(), (count - first) * sizeof(data[0]));
+			}
+		}
+		copiedUpTo = totalWritten;
 	}
 
 	T* getFirstElementCopy() const
@@ -97,6 +119,8 @@ class ScrollingBuffer
 		std::lock_guard<std::mutex> lock(mtx);
 		offset = 0;
 		isFull = false;
+		totalWritten = 0;
+		copiedUpTo = 0;
 	}
 
 	void setMaxSize(uint32_t newMaxSize)
@@ -111,6 +135,8 @@ class ScrollingBuffer
 		dataCopy.assign(maxSize, T{});
 		offset = 0;
 		isFull = false;
+		totalWritten = 0;
+		copiedUpTo = 0;
 	}
 
 	uint32_t getMaxSize() const
@@ -177,6 +203,8 @@ class ScrollingBuffer
 	uint32_t maxSize = 10000;
 	uint32_t offset = 0;
 	bool isFull = false;
+	uint64_t totalWritten = 0;
+	uint64_t copiedUpTo = 0;
 	mutable std::vector<T> data;
 	mutable std::vector<T> dataCopy;
 };

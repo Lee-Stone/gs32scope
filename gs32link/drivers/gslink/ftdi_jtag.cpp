@@ -9,9 +9,16 @@
 #include <chrono>
 #include <cstring>
 #include <cstdlib>
+#include <mutex>
 #include <string_view>
 
 namespace gs32 {
+
+namespace {
+std::mutex g_ftdiLoaderMtx;
+D2xxApi g_d2xxCache;
+LibftdiApi g_libftdiCache;
+} // namespace
 
 enum : unsigned long { FT_OK = 0, FT_PURGE_RX = 1, FT_PURGE_TX = 2 };
 
@@ -56,6 +63,11 @@ static std::string findFtd2xxDll() {
 
 bool D2xxApi::load(std::string& err) {
     if (mod) return true;
+    std::lock_guard<std::mutex> lk(g_ftdiLoaderMtx);
+    if (g_d2xxCache.mod) {
+        *this = g_d2xxCache;
+        return true;
+    }
     const std::string dllPath = findFtd2xxDll();
     mod = LoadLibraryA(dllPath.c_str());
     if (!mod) {
@@ -91,6 +103,7 @@ bool D2xxApi::load(std::string& err) {
         GetProcAddress(mod, "FT_CreateDeviceInfoList"));
     GetDeviceInfoDetail = reinterpret_cast<decltype(GetDeviceInfoDetail)>(
         GetProcAddress(mod, "FT_GetDeviceInfoDetail"));
+    g_d2xxCache = *this;
     return true;
 }
 
@@ -119,6 +132,11 @@ static void libftdiAnchor(void) {}
 
 bool LibftdiApi::load(std::string& err) {
     if (mod) return true;
+    std::lock_guard<std::mutex> lk(g_ftdiLoaderMtx);
+    if (g_libftdiCache.mod) {
+        *this = g_libftdiCache;
+        return true;
+    }
     /* libftdi1.dll 依赖 libusb-1.0.dll, 两者都放在驱动 DLL 同目录.
      * LoadLibrary 不会自动搜本模块所在目录(只有隐式依赖才会), 所以先按
      * 本 DLL 的路径拼出全路径再加载. */
@@ -173,6 +191,7 @@ bool LibftdiApi::load(std::string& err) {
     UsbFindAll = reinterpret_cast<decltype(UsbFindAll)>(GetProcAddress(mod, "ftdi_usb_find_all"));
     UsbGetStrings = reinterpret_cast<decltype(UsbGetStrings)>(GetProcAddress(mod, "ftdi_usb_get_strings"));
     ListFree = reinterpret_cast<decltype(ListFree)>(GetProcAddress(mod, "ftdi_list_free"));
+    g_libftdiCache = *this;
     return true;
 }
 
@@ -388,9 +407,8 @@ bool FtdiJtag::openLibusb(uint32_t speed_khz, const char* port, std::string& err
 
 FtdiJtag::~FtdiJtag() {
     close();
-    if (api_.mod) FreeLibrary(api_.mod);
-    if (lib_.mod) FreeLibrary(lib_.mod);
-    if (lib_.usbDependency) FreeLibrary(lib_.usbDependency);
+    /* Keep cached D2XX / libftdi DLLs loaded for process lifetime to avoid
+     * repeated LoadLibrary/FreeLibrary churn and exit-time ftd2xx deadlocks. */
 }
 
 void FtdiJtag::close() {
@@ -675,11 +693,10 @@ bool FtdiJtag::scanDRRaw(uint32_t bits, const uint8_t* tdi, uint8_t* tdo) {
      * 此处发 idleCycles_ 个, 留 1 个余量 */
     const size_t zeros = (size_t)idleCycles_ + 1;  /* +1: 进 IDLE 的那拍 */
     appendTms_(cmd, 0x01, 1 + zeros, true);
-    cmd.push_back(0x87);
 
     if (batching_) {
-        /* 聚合: 挂入批量缓冲(超限自动分段 flush), tdo 延迟到 flush 时填充 */
-        if (batchCmd_.size() + cmd.size() > kBatchMax) {
+        /* 聚合: 挂入批量缓冲(超限自动分段 flush), 仅在 flushBatch 末尾发送一次 0x87 避免 USB 分片 */
+        if (batchCmd_.size() + cmd.size() + 1 > kBatchMax) {
             if (!flushBatch()) return false;
             beginBatch();                      /* 分段后重新进入聚合模式 */
         }
@@ -688,6 +705,8 @@ bool FtdiJtag::scanDRRaw(uint32_t bits, const uint8_t* tdi, uint8_t* tdo) {
         batchScans_.push_back({bits, tdo, rxB});
         return true;
     }
+
+    cmd.push_back(0x87);
 
     logDbg("[tx DR %u bits, %zu B] %s\n", bits, cmd.size(),
            hexDump(cmd.data(), cmd.size()).c_str());
@@ -716,17 +735,18 @@ void FtdiJtag::beginBatch() {
 bool FtdiJtag::flushBatch() {
     if (!batching_) return true;
     if (batchCmd_.empty()) { batching_ = false; return true; }
+    batchCmd_.push_back(0x87); /* 整批末尾单次 SEND_IMMEDIATE，避免逐扫描 USB 分片 */
     uint32_t totalRx = 0;
     for (const auto& s : batchScans_) totalRx += s.rxB;
     logDbg("[tx BATCH %zu B, %zu scans, %u B rx] %s\n", batchCmd_.size(),
            batchScans_.size(), totalRx, hexDump(batchCmd_.data(), batchCmd_.size()).c_str());
-    std::vector<uint8_t> rx(totalRx);
+    batchRx_.resize(totalRx);
     /* 插桩: FT_Write 耗时(命令流到达设备的提交延迟, 采样抖动排查用) */
     const auto w0 = std::chrono::steady_clock::now();
     const bool wOk = writeFull_(batchCmd_.data(), (uint32_t)batchCmd_.size());
     lastWriteMs_ = std::chrono::duration<double, std::milli>(
                        std::chrono::steady_clock::now() - w0).count();
-    const bool ok = wOk && (!totalRx || readFull_(rx.data(), totalRx));
+    const bool ok = wOk && (!totalRx || readFull_(batchRx_.data(), totalRx));
     if (!ok) {
         batchCmd_.clear();
         batchScans_.clear();
@@ -734,10 +754,10 @@ bool FtdiJtag::flushBatch() {
         curIr_ = -1;                       /* 链路可疑, IR 缓存失效 */
         return false;
     }
-    if (totalRx) logDbg("[rx BATCH %u B] %s\n", totalRx, hexDump(rx.data(), totalRx).c_str());
+    if (totalRx) logDbg("[rx BATCH %u B] %s\n", totalRx, hexDump(batchRx_.data(), totalRx).c_str());
     uint32_t off = 0;
     for (auto& s : batchScans_) {
-        if (s.tdo && s.rxB) decodeDr_(rx.data() + off, s.bits, s.tdo);
+        if (s.tdo && s.rxB) decodeDr_(batchRx_.data() + off, s.bits, s.tdo);
         off += s.rxB;
     }
     batchCmd_.clear();

@@ -152,6 +152,7 @@ private:
     static constexpr size_t kBatchMax = 64 * 1024;
     bool batching_ = false;
     std::vector<uint8_t> batchCmd_;
+    std::vector<uint8_t> batchRx_;
     std::vector<BatchScan> batchScans_;
     double lastWriteMs_ = 0.0;   /* 最近一次 flushBatch 的 FT_Write 耗时 */
 };

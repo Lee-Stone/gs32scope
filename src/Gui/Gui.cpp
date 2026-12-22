@@ -756,6 +756,8 @@ void Gui::mainThread(std::string externalPath)
 	}
 
 	logger->info("Exiting GUI main thread");
+	viewerDataHandler->setState(DataHandlerBase::State::STOP);
+	done = true;
 
 	if (useOpenGL3_)
 		ImGui_ImplOpenGL3_Shutdown();
@@ -1012,18 +1014,25 @@ void Gui::askShouldSaveOnExit(bool shouldOpenPopup)
 
 	auto onYes = [&]()
 	{
+		viewerDataHandler->setState(DataHandlerBase::State::STOP);
 		done = true;
 		if (!saveProject())
 			saveProjectAs();
 	};
 
 	auto onNo = [&]()
-	{ done = true; };
+	{
+		viewerDataHandler->setState(DataHandlerBase::State::STOP);
+		done = true;
+	};
 	auto onCancel = [&]()
 	{ done = false; };
 
 	if (variableHandler->isEmpty() && projectElfPath.empty() && shouldOpenPopup)
+	{
+		viewerDataHandler->setState(DataHandlerBase::State::STOP);
 		done = true;
+	}
 
 	GuiHelper::showQuestionBox("保存？", "是否保存当前配置？\n", onYes, onNo, onCancel);
 }

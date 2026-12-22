@@ -1,6 +1,6 @@
 # GS32Scope — 项目架构与构建环境（PROJECT_CONTEXT.md）
 
-> 更新于 2026-12-21。与 [.agent/rules/gs32scope.md](rules/gs32scope.md)、[HANDOFF.md](HANDOFF.md)、[MEMORY.md](MEMORY.md)、[TASKS.md](TASKS.md) 配套。
+> 更新于 2026-12-22。与 [.agent/rules/gs32scope.md](rules/gs32scope.md)、[HANDOFF.md](HANDOFF.md)、[MEMORY.md](MEMORY.md)、[TASKS.md](TASKS.md) 配套。
 
 ---
 
@@ -35,7 +35,7 @@ src/main.cpp
         │    └─ CSVStreamer（连续采样日志）
         ├─ ConfigHandler：.cfg (mINI) 读写与旧配置兼容
         ├─ GdbParser：调用随包 gdb.exe --interpreter=mi 解析 ELF 符号与数组
-        ├─ McpServer：Winsock 本地 HTTP JSON-RPC (127.0.0.1:8765/mcp，22 工具)
+        ├─ McpServer：Winsock 本地 HTTP JSON-RPC (127.0.0.1:8765/mcp，23 工具)
         └─ NFDFileHandler：原生文件对话框
 ```
 
@@ -47,7 +47,7 @@ src/main.cpp
 gs32scope/
 ├─ CMakeLists.txt                       主构建入口（含可选 GS32SCOPE_RELEASE_VERSION）
 ├─ README.md / README.pdf               用户手册源文件与已导出 PDF（打包重命名为 GS32Scope用户手册.pdf）
-├─ images/                              用户手册配图（19 张）
+├─ images/                              用户手册配图（29 张）
 ├─ imgui.ini                            默认最小布局文件
 ├─ LICENSE                              开源许可
 ├─ .agent/                              Agent 工作区约束与记忆文档
@@ -73,7 +73,7 @@ gs32scope/
 │  ├─ common/gs32link_util.h
 │  └─ drivers/
 │     ├─ gslink/                        JTAG 真实驱动源码（FTDI + RISC-V SBA）
-│     └─ GS32Scope/                     SERIAL 板端 C 驱动源码（GS32Scope.c/.h、GS32ScopeProtocol.h）
+│     └─ GS32Scope/                     板端 C 驱动源码（串口 GS32Scope.c/.h + 高速采样 GS32ScopeRecorder.c/.h）
 ├─ third_party/                         imgui, implot, GLFW, spdlog, mINI, nfd, CLI11, GDB, nlohmann, stb, fonts
 ├─ build/                               本地构建与运行目录（gitignored）
 └─ .zcode/                              本地测试脚本、mock、截图与便携工具（gitignored）
@@ -101,7 +101,7 @@ cmake --build build -j8
 - `glfw3.dll`、`libspdlog.dll`、`gdb.exe`、`imgui.ini`、`fonts/`
 - MinGW 运行库（`libwinpthread-1.dll`、`libgcc_s_seh-1.dll`、`libstdc++-6.dll`，同时复制到 `build/` 与 `build/drivers/`）
 - `drivers/gs32link_gslink.dll`
-- `drivers/GS32Scope/{GS32Scope.c, GS32Scope.h, GS32ScopeProtocol.h}`（先清理旧目录再复制，保证无多余文件）
+- `drivers/GS32Scope/{GS32Scope.c, GS32Scope.h, GS32ScopeRecorder.c, GS32ScopeRecorder.h}`（先清理旧目录再复制，保证无多余文件）
 
 ### 3.3 运行与用户数据路径
 - 启动：`build\GS32Scope.exe`（支持 `-p <工程.cfg>`、`-d/--debug`）
@@ -129,4 +129,4 @@ cmake --build build -j8
 - **配置持久化（`.cfg`）**：`[elf]`、`[settings]`（含 `probe_type`、`serial_port`、`serial_baud` 等）、`[varN]`、`[plotM]`、`[plotM-seriesK]`、`[groupG]`、`[groupG-plotP]`。
 
 ### 4.3 本地 MCP 服务
-- 监听 `http://127.0.0.1:<port>/mcp`（默认 `8765`，冲突自动递增最多 100 个端口），提供 22 个工具：`get_instance_info`, `get_acquisition_state`, `start_acquisition`, `stop_acquisition`, `list_variables`, `get_variable_value`, `set_variable_value`, `get_variable_stats`, `get_curve_data`, `list_groups`, `list_plots`, `set_active_group`, `add_plot`, `delete_plot`, `configure_plot`, `add_variable_to_plot`, `add_variable`, `remove_variable`, `configure_variable`, `set_trigger`, `set_sampling`, `set_logging`。
+- 监听 `http://127.0.0.1:<port>/mcp`（默认 `8765`，冲突自动递增最多 100 个端口），提供 23 个工具：`get_instance_info`, `get_acquisition_state`, `start_acquisition`, `stop_acquisition`, `list_variables`, `get_variable_value`, `set_variable_value`, `get_variable_stats`, `get_curve_data`, `list_groups`, `list_plots`, `set_active_group`, `add_plot`, `delete_plot`, `configure_plot`, `add_variable_to_plot`, `add_variable`, `remove_variable`, `configure_variable`, `set_trigger`, `set_sampling`, `detect_recorder`, `set_logging`。

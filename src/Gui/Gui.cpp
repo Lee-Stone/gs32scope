@@ -487,7 +487,7 @@ void Gui::loadFonts(float fontPx)
 		ImFontGlyphRangesBuilder builder;
 		builder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
 		builder.AddRanges(io.Fonts->GetGlyphRangesDefault());
-		builder.AddText("帧枚滞缀轴辑阈频（），。；：？！“”‘’—…×");
+		builder.AddText("帧枚滞缀轴辑阈频纳勾缓冲识烧录兼丢弃（），。；：？！“”‘’—…×");
 		builder.BuildRanges(&cjkRanges);
 	}
 	// Keep Han characters, capitals and digits in the same font family and at the same size.
@@ -1135,6 +1135,8 @@ bool Gui::openProject(std::string externalPath)
 		serialPorts.clear();
 		detectedSerial.reset();
 		serialDetectionError.clear();
+		detectedRecorder.reset();
+		recorderDetectionError.clear();
 		updateActiveProbe(viewerDataHandler->getProbeSettings());
 		lastAutoSave_ = std::chrono::steady_clock::now();
 		refreshMcpProjectInfo();

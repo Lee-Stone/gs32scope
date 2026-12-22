@@ -399,6 +399,7 @@ bool ConfigHandler::readConfigFile(std::string& elfPath)
 	getValue("settings", "sample_memory_limit_mb", viewerSettings.sampleMemoryLimitMB);
 	getValue("settings", "stop_acq_on_elf_change", viewerSettings.stopAcqusitionOnElfChange);
 	getValue("settings", "refresh_on_elf_change", viewerSettings.refreshAddressesOnElfChange);
+	getValue("settings", "recorder_enabled", viewerSettings.recorderEnabled);
 	getValue("settings", "probe_type", debugProbeSettings.debugProbe);
 	debugProbeSettings.device = ini->get("settings").get("target_name");
 	getValue("settings", "probe_mode", debugProbeSettings.mode);
@@ -492,6 +493,7 @@ mINI::INIStructure ConfigHandler::prepareSaveConfigFile(const std::string& elfPa
 	(configIni)["settings"]["sample_memory_limit_mb"] = std::to_string(viewerSettings.sampleMemoryLimitMB);
 	(configIni)["settings"]["refresh_on_elf_change"] = viewerSettings.refreshAddressesOnElfChange ? std::string("true") : std::string("false");
 	(configIni)["settings"]["stop_acq_on_elf_change"] = viewerSettings.stopAcqusitionOnElfChange ? std::string("true") : std::string("false");
+	(configIni)["settings"]["recorder_enabled"] = viewerSettings.recorderEnabled ? std::string("true") : std::string("false");
 	(configIni)["settings"]["probe_type"] = std::to_string(debugProbeSettings.debugProbe);
 	(configIni)["settings"]["target_name"] = debugProbeSettings.device;
 	(configIni)["settings"]["probe_mode"] = std::to_string(debugProbeSettings.mode);

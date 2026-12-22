@@ -32,15 +32,16 @@ description: >-
 - **支持平台**：Windows x64，Dear ImGui + ImPlot 全中文桌面端，C++20。
 - **支持接口**：
   - **JTAG**：通过 `gs32link_gslink.dll`（FTDI MPSSE + JTAG + RISC-V SBA）连接 GS32-LINK；
-  - **SERIAL**：通过 Windows COM（协议 1.2，`____serialDriverSettings` 握手）配合板端 C 驱动 `gs32link/drivers/GS32Scope`。
+  - **SERIAL**：通过 Windows COM（协议 1.2，`____serialDriverSettings` 握手）配合板端 C 驱动 `gs32link/drivers/GS32Scope/`（`GS32Scope.c/.h`）；
+  - **高速采样**：通过板端高速缓冲驱动 `gs32link/drivers/GS32Scope/`（`GS32ScopeRecorder.c/.h`，`____recorderSettings` + `____recorder` 符号自动发现，JTAG 与 SERIAL 通用）。
 - **固定目标**：RISC-V / GS32（不做芯片型号选择列表）。
-- **明确排除（禁止重新引入）**：Simulation 仿真后端、旧 SCI 后端、CAN 网关、ST-Link / J-Link / GDB Server / OpenOCD 后端、SWO 跟踪采样 / Trace Viewer、Recorder、应用内烧录（Flash）。
+- **明确排除（禁止重新引入）**：Simulation 仿真后端、旧 SCI 后端、CAN 网关、ST-Link / J-Link / GDB Server / OpenOCD 后端、SWO 跟踪采样 / Trace Viewer、应用内烧录（Flash）。
 
 ### 1.3 品牌中立与目录隔离
 - **受 Git 跟踪的任何文件**（源码、注释、README、CMake、CI、文档、日志、提交说明）必须保持完全品牌中立，禁止出现第三方参考产品的英文原名。
 - 面向用户的界面文案与沟通统一使用**中文**；窗口标题（如 `变量查看`、`新图表0`）需与默认 `imgui.ini` 保持一致。
 - 临时脚本、测试截图、mock 驱动、分析资料与便携工具统一放在被 `.gitignore` 忽略的 `.zcode/` 目录中，禁止散落到仓库根目录。
-- 板端串口驱动源码位于 `gs32link/drivers/GS32Scope/`（不含单独 README），构建和 CI 打包后输出至 `build/drivers/GS32Scope/` 与发行包 `drivers/GS32Scope/`；根目录不保留 `drivers/`。
+- 板端驱动源码位于 `gs32link/drivers/GS32Scope/`（含 `GS32Scope.c`、`GS32Scope.h`、`GS32ScopeRecorder.c`、`GS32ScopeRecorder.h`，不含单独 README），构建和 CI 打包后输出至 `build/drivers/GS32Scope/` 与发行包 `drivers/GS32Scope/`；根目录不保留 `drivers/`。
 - 手册源文件为根目录 `README.md` 与 `README.pdf`，发行包中手册名为 `GS32Scope用户手册.pdf`。
 
 ### 1.4 驱动与外部资产安全
@@ -76,6 +77,6 @@ description: >-
 2. **实测验证**：不能只报“编译通过”。交付前必须实际启动程序操作或脚本验证改动项（检查 `%APPDATA%\GS32Scope\logs\logfile.txt`、截图或实板验证），如实报告已验证项与受限未验证项。
 3. **交付前检查**：
    - `build/drivers/gs32link_gslink.dll` 为真实驱动；
-   - `build/drivers/GS32Scope/` 仅含 `GS32Scope.c`、`GS32Scope.h`、`GS32ScopeProtocol.h`（无单独 `README.md`）；
+   - `build/drivers/GS32Scope/` 仅含 `GS32Scope.c`、`GS32Scope.h`、`GS32ScopeRecorder.c`、`GS32ScopeRecorder.h`（无单独 `README.md` 与冗余协议头）；
    - 受跟踪文件无禁用参考产品名、无构建产物或临时测试痕迹；
    - 如更新了 `README.md`，提醒用户同步重新导出 `README.pdf`。

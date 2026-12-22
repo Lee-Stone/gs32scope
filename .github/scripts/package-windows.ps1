@@ -31,7 +31,8 @@ $requiredFiles += $runtimeDlls | ForEach-Object { "drivers/$_" }
 $requiredFiles += @(
     'drivers/GS32Scope/GS32Scope.c',
     'drivers/GS32Scope/GS32Scope.h',
-    'drivers/GS32Scope/GS32ScopeProtocol.h',
+    'drivers/GS32Scope/GS32ScopeRecorder.c',
+    'drivers/GS32Scope/GS32ScopeRecorder.h',
     'fonts/fontawesome/fa-solid-900.ttf',
     'fonts/fontawesome/LICENSE.txt',
     'fonts/inter/Inter_18pt-Regular.ttf',

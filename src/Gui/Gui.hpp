@@ -88,6 +88,8 @@ class Gui
 	std::vector<std::string> serialPorts;
 	std::optional<SerialDebugProbe::DriverInfo> detectedSerial;
 	std::string serialDetectionError;
+	std::optional<ViewerDataHandler::RecorderInfo> detectedRecorder;
+	std::string recorderDetectionError;
 	void updateActiveProbe(const IDebugProbe::DebugProbeSettings& settings);
 	void scanProbeDevices(IDebugProbe::DebugProbeSettings& settings);
 	bool drawProbeDeviceSelector(const char* id, IDebugProbe::DebugProbeSettings& settings);
@@ -114,6 +116,7 @@ class Gui
 	bool acqScanRequested_ = true;
 	bool dockLayoutInitialized_ = false;
 	ImGuiID mainDockSpaceId_ = 0;
+	ImGuiID plotDockSpaceId_ = 0;
 
 	std::chrono::steady_clock::time_point lastAutoSave_{};
 	std::chrono::steady_clock::time_point lastStatusMessage_{};

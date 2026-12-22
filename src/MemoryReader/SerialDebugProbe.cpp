@@ -6,8 +6,8 @@
 #include <limits>
 #include <string_view>
 
-#include "GS32ScopeProtocol.h"
 #include "GdbParser.hpp"
+#include "SerialProtocol.hpp"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -240,14 +240,14 @@ void SerialDebugProbe::close()
 
 void SerialDebugProbe::beginRequest(uint8_t command, uint8_t length)
 {
-	request_.assign({GS32SCOPE_SOF_FIRST, GS32SCOPE_SOF_SECOND, command, length});
+	request_.assign({SerialProtocol::kSofFirst, SerialProtocol::kSofSecond, command, length});
 }
 
 void SerialDebugProbe::appendAddress(uint32_t address)
 {
 	const auto start = request_.size();
 	request_.resize(start + 4);
-	GS32Scope_storeLE(request_.data() + start, 4, address);
+	SerialProtocol::storeLE(request_.data() + start, 4, address);
 }
 
 bool SerialDebugProbe::exchange(std::span<uint8_t> response)
@@ -259,9 +259,9 @@ bool SerialDebugProbe::exchange(std::span<uint8_t> response)
 		return false;
 	}
 	const auto requestSize = request_.size();
-	const auto crc = GS32Scope_crc(request_.data(), requestSize);
+	const auto crc = SerialProtocol::crc16(request_.data(), requestSize);
 	request_.resize(requestSize + 2);
-	GS32Scope_storeLE(request_.data() + requestSize, 2, crc);
+	SerialProtocol::storeLE(request_.data() + requestSize, 2, crc);
 	DWORD written = 0;
 	const DWORD sendSize = static_cast<DWORD>(request_.size());
 	const bool sent = ftdi_ ? ftdiUart().write(port_, request_.data(), sendSize, &written) == 0 :
@@ -293,7 +293,7 @@ bool SerialDebugProbe::readVariables(std::span<const Entry> entries)
 {
 	if (entries.empty() || entries.size() > 255)
 		return false;
-	beginRequest(GS32SCOPE_READ_VARIABLES, static_cast<uint8_t>(entries.size()));
+	beginRequest(SerialProtocol::kCmdReadVariables, static_cast<uint8_t>(entries.size()));
 	size_t dataSize = 0;
 	for (const auto& [address, width] : entries)
 	{
@@ -309,7 +309,7 @@ bool SerialDebugProbe::readVariables(std::span<const Entry> entries)
 	response_.resize(dataSize + 2);
 	if (!exchange(response_))
 		return false;
-	if (GS32Scope_crc(response_.data(), dataSize) != GS32Scope_loadLE(response_.data() + dataSize, 2))
+	if (SerialProtocol::crc16(response_.data(), dataSize) != SerialProtocol::loadLE(response_.data() + dataSize, 2))
 	{
 		lastErrorMsg = "串口采样校验失败，请检查接线和波特率。";
 		return false;
@@ -352,7 +352,7 @@ std::optional<SerialDebugProbe::DriverInfo> SerialDebugProbe::identify(const Deb
 			close();
 			return std::nullopt;
 		}
-		info[i] = GS32Scope_loadLE(response_.data(), 4);
+		info[i] = SerialProtocol::loadLE(response_.data(), 4);
 	}
 	if (info[0] != 1 || info[2] == 0)
 	{
@@ -416,7 +416,7 @@ bool SerialDebugProbe::readMemory(uint32_t address, uint8_t* buffer, uint32_t si
 	while (size)
 	{
 		const auto length = static_cast<uint8_t>(std::min(size, 255u));
-		beginRequest(GS32SCOPE_READ_BUFFER, length);
+		beginRequest(SerialProtocol::kCmdReadBuffer, length);
 		appendAddress(address);
 		if (!exchange(std::span(buffer, length)))
 			return false;
@@ -435,7 +435,7 @@ bool SerialDebugProbe::readMemoryBatch(const std::vector<Entry>& entries, std::u
 	size_t offset = 0;
 	for (const auto& [address, size] : entries)
 	{
-		output[address] = GS32Scope_loadLE(response_.data() + offset, size);
+		output[address] = SerialProtocol::loadLE(response_.data() + offset, size);
 		offset += size;
 	}
 	return true;
@@ -446,13 +446,13 @@ bool SerialDebugProbe::writeMemory(uint32_t address, uint8_t* buffer, uint32_t s
 	std::lock_guard lock(mtx);
 	if (!buffer || !scalarWidth(size) || !fitsAddressSpace(address, size))
 		return false;
-	beginRequest(GS32SCOPE_WRITE_VARIABLE, static_cast<uint8_t>(size));
+	beginRequest(SerialProtocol::kCmdWriteVariable, static_cast<uint8_t>(size));
 	appendAddress(address);
 	request_.insert(request_.end(), buffer, buffer + size);
 	uint8_t acknowledged = 0;
 	if (!exchange(std::span(&acknowledged, 1)))
 		return false;
-	if (acknowledged == GS32SCOPE_ACK)
+	if (acknowledged == SerialProtocol::kRspAck)
 		return true;
 	lastErrorMsg = "目标拒绝写入，请检查板端变量的访问权限。";
 	return false;

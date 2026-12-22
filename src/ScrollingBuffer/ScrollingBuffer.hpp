@@ -123,6 +123,33 @@ class ScrollingBuffer
 		copiedUpTo = 0;
 	}
 
+	/* Atomically replace buffer contents with a newly uploaded high-speed frame. */
+	void replaceAll(const std::vector<T>& src)
+	{
+		std::lock_guard<std::mutex> lock(mtx);
+		if (src.empty())
+		{
+			offset = 0;
+			isFull = false;
+			totalWritten = 0;
+			copiedUpTo = 0;
+			return;
+		}
+		const uint32_t count = static_cast<uint32_t>(src.size());
+		if (count >= maxSize)
+		{
+			maxSize = count + 1;
+			data.resize(maxSize);
+			dataCopy.resize(maxSize);
+		}
+		std::memcpy(data.data(), src.data(), count * sizeof(T));
+		offset = count;
+		isFull = false;
+		/* Force full copy on the next copyData() call. */
+		copiedUpTo = 0;
+		totalWritten = maxSize;
+	}
+
 	void setMaxSize(uint32_t newMaxSize)
 	{
 		std::lock_guard<std::mutex> lock(mtx);

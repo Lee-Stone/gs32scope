@@ -1,5 +1,5 @@
-#ifndef GS32SCOPE_FIRMWARE_H
-#define GS32SCOPE_FIRMWARE_H
+#ifndef GS32SCOPE_H
+#define GS32SCOPE_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -9,8 +9,9 @@
 extern "C" {
 #endif
 
+/* Maximum variables per serial batch read request (3..255) */
 #ifndef GS32SCOPE_MAX_VARIABLES
-#define GS32SCOPE_MAX_VARIABLES 10
+#define GS32SCOPE_MAX_VARIABLES 10u
 #endif
 
 typedef struct
@@ -20,12 +21,14 @@ typedef struct
 	bool writable;
 } GS32Scope_Region;
 
-/* The region table must remain valid while receiving bytes. */
+/* Register memory regions accessible over serial (table must stay valid) */
 void GS32Scope_init(const GS32Scope_Region *regions, size_t count);
 void GS32Scope_resetReceiver(void);
+
+/* Feed one received byte from the UART RX interrupt handler */
 void GS32Scope_receiveByte(uint8_t byte);
 
-/* Implement in the project. Send or copy the data before returning. */
+/* User-implemented transmit callback (send or copy count bytes before returning) */
 void GS32Scope_send(const uint8_t *data, size_t count);
 
 #ifdef __cplusplus

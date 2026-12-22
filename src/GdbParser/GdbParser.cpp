@@ -68,7 +68,24 @@ void GdbParser::changeCurrentGDBCommand(const std::string& command)
 	currentGDBCommand = resolveGdbCommand(command);
 }
 
+std::optional<uint32_t> GdbParser::findSymbolAddress(const std::string& elfPath, const std::string& command, const std::string& symbolName)
+{
+	std::error_code error;
+	if (symbolName.empty() || !std::filesystem::is_regular_file(elfPath, error))
+		return std::nullopt;
+	ProcessHandler lookup;
+	const auto launch = resolveGdbCommand(command.empty() ? "gdb" : command) + " --interpreter=mi \"" + elfPath + "\"";
+	if (lookup.executeCmd(launch, "(gdb)").find("(gdb)") == std::string::npos)
+		return std::nullopt;
+	return addressFromGdb(lookup.executeCmd("p /d (unsigned int)&" + symbolName + "\n", "(gdb)"));
+}
+
 std::optional<uint32_t> GdbParser::findSerialDriverAddress(const std::string& elfPath, const std::string& command)
+{
+	return findSymbolAddress(elfPath, command, "____serialDriverSettings");
+}
+
+std::optional<std::pair<uint32_t, uint32_t>> GdbParser::findRecorderAddresses(const std::string& elfPath, const std::string& command)
 {
 	std::error_code error;
 	if (!std::filesystem::is_regular_file(elfPath, error))
@@ -77,7 +94,11 @@ std::optional<uint32_t> GdbParser::findSerialDriverAddress(const std::string& el
 	const auto launch = resolveGdbCommand(command.empty() ? "gdb" : command) + " --interpreter=mi \"" + elfPath + "\"";
 	if (lookup.executeCmd(launch, "(gdb)").find("(gdb)") == std::string::npos)
 		return std::nullopt;
-	return addressFromGdb(lookup.executeCmd("p /d (unsigned int)&____serialDriverSettings\n", "(gdb)"));
+	const auto settingsAddr = addressFromGdb(lookup.executeCmd("p /d (unsigned int)&____recorderSettings\n", "(gdb)"));
+	const auto ctrlAddr = addressFromGdb(lookup.executeCmd("p /d (unsigned int)&____recorder\n", "(gdb)"));
+	if (!settingsAddr || !ctrlAddr)
+		return std::nullopt;
+	return std::pair{*settingsAddr, *ctrlAddr};
 }
 
 bool GdbParser::validateGDB()

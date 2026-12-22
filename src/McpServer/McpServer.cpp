@@ -469,8 +469,10 @@ std::string McpServer::buildToolList() const
 			 {"type", {{"type", "string"}}}, {"edge", {{"type", "string"}}}, {"level", {{"type", "number"}}},
 			 {"hysteresis", {{"type", "number"}}}, {"upper", {{"type", "number"}}}, {"lower", {{"type", "number"}}},
 			 {"position_percent", {{"type", "number"}}}, {"holdoff_ms", {{"type", "number"}}}});
-	addTool("set_sampling", "Configure sample frequency and viewport width.",
-			{{"sample_frequency_hz", {{"type", "integer"}}}, {"viewport_width_ms", {{"type", "number"}}}});
+	addTool("set_sampling", "Configure sample frequency, viewport width, and high-speed recorder mode.",
+			{{"sample_frequency_hz", {{"type", "integer"}}}, {"viewport_width_ms", {{"type", "number"}}},
+			 {"recorder_enabled", {{"type", "integer"}, {"description", "1 = enable high-speed recorder, 0 = normal polling"}}}});
+	addTool("detect_recorder", "Detect on-target high-speed recorder driver and return its version, timebase, buffer size, max variables, and float trigger support.");
 	addTool("set_logging", "Enable/disable CSV logging and set log directory.",
 			{{"enabled", {{"type", "integer"}}}, {"log_dir", {{"type", "string"}}}});
 	return jsonDump(tools);
@@ -536,7 +538,11 @@ std::string McpServer::dispatchTool(const std::string& name, const json& args, b
 			{"viewport_width_ms", viewerDataHandler->getEffectiveViewportWidthMs()},
 			{"memory_used_bytes", viewerDataHandler->getSampleMemoryUsedBytes()},
 			{"memory_limit_bytes", viewerDataHandler->getSampleMemoryLimitBytes()},
-			{"active_group", plotGroupHandler->getActiveGroup()->getName()}
+			{"active_group", plotGroupHandler->getActiveGroup()->getName()},
+			{"recorder_enabled", viewerDataHandler->getSettings().recorderEnabled},
+			{"frame_capture", viewerDataHandler->isFrameCaptureActive()},
+			{"frame_count", viewerDataHandler->getFrameCount()},
+			{"frame_period_ns", viewerDataHandler->getFramePeriodNs()}
 		};
 		double triggerTime = 0.0;
 		const auto error = viewerDataHandler->getLastReaderError();
@@ -736,7 +742,6 @@ std::string McpServer::dispatchTool(const std::string& name, const json& args, b
 			json groupInfo = {
 				{"name", groupName},
 				{"active", groupName == plotGroupHandler->getActiveGroup()->getName()},
-				{"type", group->isRecorderGroup() ? "recorder" : "sampling"},
 				{"plots", json::array()}
 			};
 			for (const auto& [plotName, elem] : *group)
@@ -1068,7 +1073,7 @@ std::string McpServer::dispatchTool(const std::string& name, const json& args, b
 		auto group = plotGroupHandler->getGroup(groupName);
 		Trigger::Settings trig = group->getTrigger();
 		if (args.contains("enabled"))
-			trig.enabled = args["enabled"].get<int>() != 0;
+			trig.enabled = args["enabled"].is_boolean() ? args["enabled"].get<bool>() : (args["enabled"].get<int>() != 0);
 		if (args.contains("source"))
 			trig.source = args["source"].get<std::string>();
 		if (args.contains("type"))
@@ -1097,6 +1102,22 @@ std::string McpServer::dispatchTool(const std::string& name, const json& args, b
 						 {"type", static_cast<int>(trig.type)}, {"edge", static_cast<int>(trig.edge)},
 						 {"level", trig.level}, {"hysteresis", trig.hysteresis}});
 	}
+	if (name == "detect_recorder")
+	{
+		std::string errMsg;
+		const auto info = viewerDataHandler->detectRecorder(errMsg);
+		if (!info)
+			return jsonDump({{"detected", false}, {"error", errMsg}});
+		return jsonDump({
+			{"detected", true},
+			{"version", info->version},
+			{"revision", info->revision},
+			{"timebase_ns", info->timebaseNs},
+			{"max_buffer_size", info->maxBufferSize},
+			{"max_variables", info->maxVariables},
+			{"float_support", info->floatSupport}
+		});
+	}
 	if (name == "set_sampling")
 	{
 		auto settings = viewerDataHandler->getSettings();
@@ -1111,9 +1132,18 @@ std::string McpServer::dispatchTool(const std::string& name, const json& args, b
 			settings.viewportWidthMs = static_cast<uint32_t>(std::clamp(args["viewport_width_ms"].get<double>(), 1.0, 3600000.0));
 			changed = true;
 		}
+		if (args.contains("recorder_enabled"))
+		{
+			settings.recorderEnabled = args["recorder_enabled"].is_boolean()
+				? args["recorder_enabled"].get<bool>()
+				: (args["recorder_enabled"].get<int>() != 0);
+			changed = true;
+		}
 		if (changed)
 			viewerDataHandler->setSettings(settings);
-		return jsonDump({{"changed", changed}, {"sample_frequency_hz", settings.sampleFrequencyHz}, {"viewport_width_ms", settings.viewportWidthMs}});
+		return jsonDump({{"changed", changed}, {"sample_frequency_hz", settings.sampleFrequencyHz},
+						 {"viewport_width_ms", settings.viewportWidthMs},
+						 {"recorder_enabled", settings.recorderEnabled}});
 	}
 	if (name == "set_logging")
 	{

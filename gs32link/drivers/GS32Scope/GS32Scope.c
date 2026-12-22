@@ -1,9 +1,22 @@
 #include "GS32Scope.h"
-#include "GS32ScopeProtocol.h"
 
-_Static_assert(GS32SCOPE_MAX_VARIABLES >= 3 && GS32SCOPE_MAX_VARIABLES <= 255,
-			   "SERIAL supports 3 through 255 variables");
+#if (GS32SCOPE_MAX_VARIABLES < 3) || (GS32SCOPE_MAX_VARIABLES > 255)
+#error "GS32SCOPE_MAX_VARIABLES must be between 3 and 255"
+#endif
 
+/* Serial protocol 1.2 frame constants */
+enum
+{
+	SOF_0 = 0xAAu,
+	SOF_1 = 0x55u,
+	CMD_READ_VARS = 1u,
+	CMD_WRITE_VAR = 2u,
+	CMD_READ_BUF = 3u,
+	RSP_ACK = 0u,
+	RSP_REJECTED = 1u
+};
+
+/* Host discovers driver version and capacity via ____serialDriverSettings */
 typedef struct
 {
 	uint32_t version;
@@ -11,168 +24,210 @@ typedef struct
 	uint32_t maxVariables;
 } GS32Scope_DriverInfo;
 
-/* The ELF symbol and its layout are part of the detection interface. */
 volatile const GS32Scope_DriverInfo ____serialDriverSettings = {1u, 2u, GS32SCOPE_MAX_VARIABLES};
 
-static const GS32Scope_Region *allowedRegions;
-static size_t allowedRegionCount;
-static uint8_t request[6u + GS32SCOPE_MAX_VARIABLES * 5u];
-static uint8_t reply[(GS32SCOPE_MAX_VARIABLES * 4u + 2u > 255u) ?
-					 (GS32SCOPE_MAX_VARIABLES * 4u + 2u) : 255u];
-static size_t received;
-static size_t expected;
+static const GS32Scope_Region *s_regions;
+static size_t s_regionCount;
+static uint8_t s_rxBuf[6u + GS32SCOPE_MAX_VARIABLES * 5u];
+static uint8_t s_txBuf[(GS32SCOPE_MAX_VARIABLES * 4u + 2u > 255u) ? (GS32SCOPE_MAX_VARIABLES * 4u + 2u) : 255u];
+static size_t s_rxLen;
+static size_t s_rxExpected;
 
-void GS32Scope_resetReceiver(void)
+/* Weak hook overridden by GS32ScopeRecorder.c on ELF GCC targets to allow recorder access */
+#if defined(__GNUC__) && defined(__ELF__)
+__attribute__((weak)) bool GS32Scope_recorderPermit(uintptr_t addr, size_t size, bool write)
 {
-	received = 0;
-	expected = 0;
+	(void)addr;
+	(void)size;
+	(void)write;
+	return false;
 }
+#endif
 
-void GS32Scope_init(const GS32Scope_Region *regions, size_t count)
+static uint16_t crc16(const uint8_t *data, size_t size)
 {
-	allowedRegions = regions;
-	allowedRegionCount = regions ? count : 0;
-	GS32Scope_resetReceiver();
-}
-
-static bool contains(uintptr_t address, size_t size, uintptr_t base, size_t length)
-{
-	return size != 0 && address >= base && size <= length && address - base <= length - size;
-}
-
-static bool permitted(uintptr_t address, size_t size, bool write)
-{
-	if (!write && contains(address, size, (uintptr_t)&____serialDriverSettings, sizeof(____serialDriverSettings)))
-		return true;
-	for (size_t i = 0; i < allowedRegionCount; ++i)
+	static const uint16_t lut[16] = {
+		0x0000u, 0xC0C1u, 0xC181u, 0x0140u, 0xC301u, 0x03C0u, 0x0280u, 0xC241u,
+		0xC601u, 0x06C0u, 0x0780u, 0xC741u, 0x0500u, 0xC5C1u, 0xC481u, 0x0440u,
+	};
+	uint16_t crc = 0xFFFFu;
+	for (size_t i = 0u; i < size; ++i)
 	{
-		const GS32Scope_Region *region = &allowedRegions[i];
-		if ((!write || region->writable) && contains(address, size, (uintptr_t)region->address, region->size))
+		const uint16_t b = data[i];
+		const uint16_t lo = (uint16_t)((crc >> 4u) ^ lut[(crc ^ b) & 0x0Fu]);
+		crc = (uint16_t)((lo >> 4u) ^ lut[(lo ^ (b >> 4u)) & 0x0Fu]);
+	}
+	return crc;
+}
+
+static uint32_t loadLE(const uint8_t *p, size_t n)
+{
+	uint32_t v = 0u;
+	for (size_t i = 0u; i < n; ++i)
+		v |= (uint32_t)p[i] << (8u * i);
+	return v;
+}
+
+static void storeLE(uint8_t *p, size_t n, uint32_t v)
+{
+	for (size_t i = 0u; i < n; ++i)
+	{
+		p[i] = (uint8_t)v;
+		v >>= 8u;
+	}
+}
+
+static bool inRange(uintptr_t addr, size_t size, uintptr_t base, size_t len)
+{
+	return size != 0u && addr >= base && size <= len && (addr - base) <= (len - size);
+}
+
+static bool isPermitted(uintptr_t addr, size_t size, bool write)
+{
+	if (!write && inRange(addr, size, (uintptr_t)&____serialDriverSettings, sizeof(____serialDriverSettings)))
+		return true;
+#if defined(__GNUC__) && defined(__ELF__)
+	if (GS32Scope_recorderPermit(addr, size, write))
+		return true;
+#endif
+	for (size_t i = 0u; i < s_regionCount; ++i)
+	{
+		if ((!write || s_regions[i].writable) && inRange(addr, size, (uintptr_t)s_regions[i].address, s_regions[i].size))
 			return true;
 	}
 	return false;
 }
 
-static void readBytes(uint8_t *dest, uintptr_t address, size_t count)
-{
-	const volatile uint8_t *source = (const volatile uint8_t *)address;
-	for (size_t i = 0; i < count; ++i)
-		dest[i] = source[i];
-}
-
-static void readVariable(uint8_t *dest, uintptr_t address, size_t size)
+static void readVar(uint8_t *dst, uintptr_t addr, size_t size)
 {
 #if defined(__GNUC__)
-	typedef uint32_t Word __attribute__((__may_alias__));
-	typedef uint16_t HalfWord __attribute__((__may_alias__));
-	/* Avoid splitting a naturally aligned sample into separate bus reads. */
-	if (size == 4 && address % 4 == 0)
+	typedef uint32_t U32Alias __attribute__((__may_alias__));
+	typedef uint16_t U16Alias __attribute__((__may_alias__));
+	if (size == 4u && (addr & 3u) == 0u)
 	{
-		GS32Scope_storeLE(dest, 4, *(const volatile Word *)address);
+		storeLE(dst, 4u, *(const volatile U32Alias *)addr);
 		return;
 	}
-	if (size == 2 && address % 2 == 0)
+	if (size == 2u && (addr & 1u) == 0u)
 	{
-		GS32Scope_storeLE(dest, 2, *(const volatile HalfWord *)address);
+		storeLE(dst, 2u, *(const volatile U16Alias *)addr);
 		return;
 	}
 #endif
-	readBytes(dest, address, size);
+	const volatile uint8_t *src = (const volatile uint8_t *)addr;
+	for (size_t i = 0u; i < size; ++i)
+		dst[i] = src[i];
 }
 
-static void writeVariable(uintptr_t address, const uint8_t *source, size_t size)
+static void writeVar(uintptr_t addr, const uint8_t *src, size_t size)
 {
 #if defined(__GNUC__)
-	typedef uint32_t Word __attribute__((__may_alias__));
-	typedef uint16_t HalfWord __attribute__((__may_alias__));
-	if (size == 4 && address % 4 == 0)
+	typedef uint32_t U32Alias __attribute__((__may_alias__));
+	typedef uint16_t U16Alias __attribute__((__may_alias__));
+	if (size == 4u && (addr & 3u) == 0u)
 	{
-		*(volatile Word *)address = GS32Scope_loadLE(source, 4);
+		*(volatile U32Alias *)addr = loadLE(src, 4u);
 		return;
 	}
-	if (size == 2 && address % 2 == 0)
+	if (size == 2u && (addr & 1u) == 0u)
 	{
-		*(volatile HalfWord *)address = (uint16_t)GS32Scope_loadLE(source, 2);
+		*(volatile U16Alias *)addr = (uint16_t)loadLE(src, 2u);
 		return;
 	}
 #endif
-	volatile uint8_t *destination = (volatile uint8_t *)address;
-	for (size_t i = 0; i < size; ++i)
-		destination[i] = source[i];
+	volatile uint8_t *dst = (volatile uint8_t *)addr;
+	for (size_t i = 0u; i < size; ++i)
+		dst[i] = src[i];
 }
 
-static void respond(void)
+static void handlePacket(void)
 {
-	const uint8_t command = request[2];
-	const size_t count = request[3];
-	if (command == GS32SCOPE_READ_VARIABLES)
+	const uint8_t cmd = s_rxBuf[2];
+	const size_t count = s_rxBuf[3];
+
+	if (cmd == CMD_READ_VARS)
 	{
-		size_t out = 0;
-		for (size_t i = 0; i < count; ++i)
+		size_t out = 0u;
+		for (size_t i = 0u; i < count; ++i)
 		{
-			const uint8_t *entry = &request[4u + 5u * i];
-			const uintptr_t address = GS32Scope_loadLE(entry, 4);
-			const size_t size = entry[4];
-			if ((size != 1 && size != 2 && size != 4) || !permitted(address, size, false))
+			const uint8_t *item = &s_rxBuf[4u + 5u * i];
+			const uintptr_t addr = loadLE(item, 4u);
+			const size_t size = item[4];
+			if ((size != 1u && size != 2u && size != 4u) || !isPermitted(addr, size, false))
 				return;
-			readVariable(reply + out, address, size);
+			readVar(s_txBuf + out, addr, size);
 			out += size;
 		}
-		GS32Scope_storeLE(reply + out, 2, GS32Scope_crc(reply, out));
-		GS32Scope_send(reply, out + 2);
+		storeLE(s_txBuf + out, 2u, crc16(s_txBuf, out));
+		GS32Scope_send(s_txBuf, out + 2u);
 		return;
 	}
 
-	const uintptr_t address = GS32Scope_loadLE(request + 4, 4);
-	if (command == GS32SCOPE_READ_BUFFER)
+	const uintptr_t addr = loadLE(s_rxBuf + 4u, 4u);
+	if (cmd == CMD_READ_BUF)
 	{
-		if (permitted(address, count, false))
+		if (isPermitted(addr, count, false))
 		{
-			readBytes(reply, address, count);
-			GS32Scope_send(reply, count);
+			const volatile uint8_t *src = (const volatile uint8_t *)addr;
+			for (size_t i = 0u; i < count; ++i)
+				s_txBuf[i] = src[i];
+			GS32Scope_send(s_txBuf, count);
 		}
 		return;
 	}
 
-	reply[0] = GS32SCOPE_REJECTED;
-	if (permitted(address, count, true))
+	s_txBuf[0] = RSP_REJECTED;
+	if (isPermitted(addr, count, true))
 	{
-		writeVariable(address, request + 8, count);
-		reply[0] = GS32SCOPE_ACK;
+		writeVar(addr, s_rxBuf + 8u, count);
+		s_txBuf[0] = RSP_ACK;
 	}
-	GS32Scope_send(reply, 1);
+	GS32Scope_send(s_txBuf, 1u);
+}
+
+void GS32Scope_resetReceiver(void)
+{
+	s_rxLen = 0u;
+	s_rxExpected = 0u;
+}
+
+void GS32Scope_init(const GS32Scope_Region *regions, size_t count)
+{
+	s_regions = regions;
+	s_regionCount = regions ? count : 0u;
+	GS32Scope_resetReceiver();
 }
 
 void GS32Scope_receiveByte(uint8_t byte)
 {
-	if (received == 0 && byte != GS32SCOPE_SOF_FIRST)
+	if (s_rxLen == 0u && byte != SOF_0)
 		return;
-	if (received == 1 && byte != GS32SCOPE_SOF_SECOND)
+	if (s_rxLen == 1u && byte != SOF_1)
 	{
-		received = byte == GS32SCOPE_SOF_FIRST ? 1 : 0;
+		s_rxLen = (byte == SOF_0) ? 1u : 0u;
 		return;
 	}
 
-	request[received++] = byte;
-	if (received == 4)
+	s_rxBuf[s_rxLen++] = byte;
+	if (s_rxLen == 4u)
 	{
-		const uint8_t command = request[2];
-		const size_t count = request[3];
-		if (command == GS32SCOPE_READ_VARIABLES && count > 0 && count <= GS32SCOPE_MAX_VARIABLES)
-			expected = 6u + 5u * count;
-		else if (command == GS32SCOPE_READ_BUFFER && count > 0)
-			expected = 10;
-		else if (command == GS32SCOPE_WRITE_VARIABLE && (count == 1 || count == 2 || count == 4))
-			expected = 10u + count;
+		const uint8_t cmd = s_rxBuf[2];
+		const size_t count = s_rxBuf[3];
+		if (cmd == CMD_READ_VARS && count > 0u && count <= GS32SCOPE_MAX_VARIABLES)
+			s_rxExpected = 6u + 5u * count;
+		else if (cmd == CMD_READ_BUF && count > 0u)
+			s_rxExpected = 10u;
+		else if (cmd == CMD_WRITE_VAR && (count == 1u || count == 2u || count == 4u))
+			s_rxExpected = 10u + count;
 		else
 			GS32Scope_resetReceiver();
 	}
 
-	if (expected && received == expected)
+	if (s_rxExpected != 0u && s_rxLen == s_rxExpected)
 	{
-		const size_t dataSize = expected - 2;
-		if (GS32Scope_crc(request, dataSize) == GS32Scope_loadLE(request + dataSize, 2))
-			respond();
+		const size_t payload = s_rxExpected - 2u;
+		if (crc16(s_rxBuf, payload) == loadLE(s_rxBuf + payload, 2u))
+			handlePacket();
 		GS32Scope_resetReceiver();
 	}
 }

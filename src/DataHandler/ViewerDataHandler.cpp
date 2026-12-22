@@ -1,8 +1,15 @@
 #include "ViewerDataHandler.hpp"
 
+#include "GdbParser.hpp"
+#include "RecorderProtocol.hpp"
+#include "SerialProtocol.hpp"
+
+#include <filesystem>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -107,13 +114,30 @@ std::string ViewerDataHandler::getLastReaderError() const
 			return "读取采样数据失败。请检查调试器和目标板连接，以及变量地址是否有效。";
 		case ReaderError::ArrayTooLarge:
 			return "数组超出采样内存上限或地址范围，请检查数组长度和采样内存设置。";
+		case ReaderError::RecorderError:
+		{
+			std::lock_guard<std::mutex> lock(errorMsgMtx_);
+			return recorderErrorMsg_.empty() ? "板端高速采样驱动检测或启动失败。" : recorderErrorMsg_;
+		}
 	}
 	return {};
+}
+
+void ViewerDataHandler::setRecorderError(const std::string& msg)
+{
+	std::lock_guard<std::mutex> lock(errorMsgMtx_);
+	recorderErrorMsg_ = msg;
 }
 
 void ViewerDataHandler::setDebugProbe(std::shared_ptr<IDebugProbe> probe)
 {
 	debugProbe = probe;
+}
+
+void ViewerDataHandler::setElfPath(const std::string& path)
+{
+	std::lock_guard<std::mutex> lock(elfPathMtx_);
+	elfPath_ = path;
 }
 
 IDebugProbe::DebugProbeSettings ViewerDataHandler::getProbeSettings() const
@@ -376,6 +400,7 @@ void ViewerDataHandler::dataHandler()
 	bool haveSample = false;
 	bool acquisitionStarted = false;
 	std::vector<ArrayCapture> pendingArrays;
+	RecorderSession recorderSession;
 	std::unordered_map<uint32_t, double> rawValues;
 	SamplingTimingGuard timingGuard;
 
@@ -392,9 +417,19 @@ void ViewerDataHandler::dataHandler()
 					readerError_ = error;
 					setState(State::STOP);
 				}
-				else if (sampleList.empty() && singleShot.exchange(false))
+				else if (!recorderSession.active && sampleList.empty() && singleShot.exchange(false))
 					setState(State::STOP);
 				start = nextSampleAt = Clock::now();
+				continue;
+			}
+			if (recorderSession.active)
+			{
+				const auto error = pollRecorderSession(recorderSession);
+				if (error != ReaderError::None)
+				{
+					readerError_ = error;
+					setState(State::STOP);
+				}
 				continue;
 			}
 			if (sampleList.empty())
@@ -491,7 +526,13 @@ void ViewerDataHandler::dataHandler()
 			if (viewerState == State::RUN)
 			{
 				acquisitionStarted = false;
+				recorderSession = {};
+				frameCaptureActive_.store(false);
+				frameCount_.store(0);
+				framePeriodNs_.store(0);
 				readerError_ = ReaderError::None;
+				setRecorderError({});
+				const bool useRecorder = settings.recorderEnabled;
 				{
 					std::lock_guard<std::mutex> lock(*mtx);
 					createSampleList();
@@ -501,7 +542,36 @@ void ViewerDataHandler::dataHandler()
 
 				if (sampleList.empty() && pendingArrays.empty())
 					readerError_ = ReaderError::EmptySampleList;
-				else if (!debugProbe || !debugProbe->startAcqusition(probeSettings, sampleList, getEffectiveSamplingFrequencyHz()))
+				else if (!debugProbe)
+					readerError_ = ReaderError::ConnectionFailed;
+				else if (useRecorder && !sampleList.empty())
+				{
+					SampleListType emptyList;
+					if (!debugProbe->startAcqusition(probeSettings, emptyList, getEffectiveSamplingFrequencyHz()))
+						readerError_ = ReaderError::ConnectionFailed;
+					else
+					{
+						const auto err = startRecorderSession(recorderSession);
+						if (err != ReaderError::None)
+						{
+							readerError_ = err;
+							debugProbe->stopAcqusition();
+						}
+						else
+						{
+							acquisitionStarted = true;
+							frameCaptureActive_.store(true);
+							const uint32_t effPeriodNs = recorderSession.timebaseNs * (recorderSession.samplesToSkip + 1u);
+							framePeriodNs_.store(effPeriodNs);
+							averageSamplingPeriod = double(effPeriodNs) * 1e-9;
+							waitingForTrigger_.store(recorderSession.triggerEnabled);
+							timingGuard.enable();
+							applySampleMemoryLimit();
+							prepareCSVFile();
+						}
+					}
+				}
+				else if (!debugProbe->startAcqusition(probeSettings, sampleList, getEffectiveSamplingFrequencyHz()))
 					readerError_ = ReaderError::ConnectionFailed;
 				else
 				{
@@ -533,10 +603,13 @@ void ViewerDataHandler::dataHandler()
 			}
 			else
 			{
+				if (recorderSession.active)
+					stopRecorderSession(recorderSession);
 				if (acquisitionStarted && debugProbe)
 					debugProbe->stopAcqusition();
 				timingGuard.disable();
 				acquisitionStarted = false;
+				frameCaptureActive_.store(false);
 				pendingArrays.clear();
 				waitingForTrigger_.store(false);
 				capturingTrigger_.store(false);
@@ -546,10 +619,13 @@ void ViewerDataHandler::dataHandler()
 		}
 	}
 
+	if (recorderSession.active)
+		stopRecorderSession(recorderSession);
 	if (acquisitionStarted && debugProbe)
 		debugProbe->stopAcqusition();
 	timingGuard.disable();
 	acquisitionStarted = false;
+	frameCaptureActive_.store(false);
 	csvStreamer->finishLogging();
 }
 
@@ -667,6 +743,426 @@ ViewerDataHandler::ReaderError ViewerDataHandler::captureArrays(const std::vecto
 		for (size_t i = 0; i < arrays.size(); ++i)
 			arrays[i].series->arrayValues.store(std::move(snapshots[i]));
 	return ReaderError::None;
+}
+
+std::optional<ViewerDataHandler::RecorderInfo> ViewerDataHandler::readRecorderInfoOnOpenProbe(std::string& errorMsg)
+{
+	std::string elf;
+	{
+		std::lock_guard<std::mutex> lock(elfPathMtx_);
+		elf = elfPath_;
+	}
+	std::error_code ec;
+	if (elf.empty() || !std::filesystem::is_regular_file(elf, ec))
+	{
+		errorMsg = "请先在采集设置中选择有效的 *.elf 文件。";
+		return std::nullopt;
+	}
+	const auto addrs = GdbParser::findRecorderAddresses(elf, settings.gdbCommand);
+	if (!addrs)
+	{
+		errorMsg = "ELF 中未找到高速采样驱动，请将 GS32ScopeRecorder.c/.h 加入固件工程并选择对应的 ELF。";
+		return std::nullopt;
+	}
+
+	uint8_t raw[sizeof(RecorderProtocol::SettingsLayout)] = {};
+	if (!debugProbe->readMemory(addrs->first, raw, static_cast<uint32_t>(sizeof(raw))))
+	{
+		if (probeSettings.debugProbe == IDebugProbe::Serial)
+			errorMsg = debugProbe->getLastErrorMsg();
+		if (errorMsg.empty())
+			errorMsg = "读取板端高速采样元数据失败，请检查调试器连接与固件是否匹配。";
+		return std::nullopt;
+	}
+
+	const uint32_t magic = SerialProtocol::loadLE(raw + 0, 4);
+	const uint32_t version = SerialProtocol::loadLE(raw + 4, 4);
+	const uint32_t revision = SerialProtocol::loadLE(raw + 8, 4);
+	const uint32_t timebaseNs = SerialProtocol::loadLE(raw + 12, 4);
+	const uint32_t maxBufferSize = SerialProtocol::loadLE(raw + 16, 4);
+	const uint32_t maxVariables = SerialProtocol::loadLE(raw + 20, 4);
+	const uint32_t floatSupport = SerialProtocol::loadLE(raw + 24, 4);
+
+	if (magic != RecorderProtocol::kMagic)
+	{
+		errorMsg = "未读取到有效的高速采样标识，请确认目标板已烧录与 ELF 匹配的固件。";
+		return std::nullopt;
+	}
+	if (version != RecorderProtocol::kSupportedVersion)
+	{
+		errorMsg = "板端高速采样驱动版本不兼容（读取版本 " + std::to_string(version) + "." +
+			std::to_string(revision) + "，支持 1.x）。";
+		return std::nullopt;
+	}
+	if (timebaseNs == 0u || maxBufferSize < 16u || maxVariables == 0u || maxVariables > RecorderProtocol::kMaxSupportedVars)
+	{
+		errorMsg = "板端高速采样参数超出有效范围，请检查 GS32ScopeRecorder.h 中的宏定义。";
+		return std::nullopt;
+	}
+
+	return RecorderInfo{version, revision, timebaseNs, maxBufferSize, maxVariables,
+						floatSupport != 0u, addrs->first, addrs->second};
+}
+
+std::optional<ViewerDataHandler::RecorderInfo> ViewerDataHandler::detectRecorder(std::string& errorMsg)
+{
+	errorMsg.clear();
+	std::lock_guard<std::mutex> detectLock(recorderDetectMtx_);
+	if (viewerState != State::STOP)
+	{
+		errorMsg = "请先停止采样后再检测高速采样驱动。";
+		return std::nullopt;
+	}
+	if (!debugProbe)
+	{
+		errorMsg = "未初始化调试器接口。";
+		return std::nullopt;
+	}
+
+	/* Check ELF symbols before opening the hardware probe so missing driver fails fast. */
+	std::string elf;
+	{
+		std::lock_guard<std::mutex> lock(elfPathMtx_);
+		elf = elfPath_;
+	}
+	std::error_code ec;
+	if (elf.empty() || !std::filesystem::is_regular_file(elf, ec))
+	{
+		errorMsg = "请先在上方选择有效的 *.elf 文件。";
+		return std::nullopt;
+	}
+	if (!GdbParser::findRecorderAddresses(elf, settings.gdbCommand))
+	{
+		errorMsg = "ELF 中未找到高速采样驱动，请加入 GS32ScopeRecorder.c/.h 并选择对应的 ELF。";
+		return std::nullopt;
+	}
+
+	SampleListType emptyList;
+	if (!debugProbe->startAcqusition(probeSettings, emptyList, 100u))
+	{
+		errorMsg = probeSettings.debugProbe == IDebugProbe::Serial ? debugProbe->getLastErrorMsg()
+																   : "无法连接调试器，请检查设备连接与目标板供电。";
+		return std::nullopt;
+	}
+	auto info = readRecorderInfoOnOpenProbe(errorMsg);
+	debugProbe->stopAcqusition();
+	return info;
+}
+
+ViewerDataHandler::ReaderError ViewerDataHandler::startRecorderSession(RecorderSession& session)
+{
+	auto writeU32 = [&](uint32_t addr, uint32_t value) -> bool
+	{
+		uint8_t le[4];
+		SerialProtocol::storeLE(le, 4, value);
+		return debugProbe->writeMemory(addr, le, 4);
+	};
+
+	std::string errMsg;
+	const auto info = readRecorderInfoOnOpenProbe(errMsg);
+	if (!info)
+	{
+		setRecorderError(errMsg);
+		return ReaderError::RecorderError;
+	}
+
+	/* Collect unique visible scalar variables from active group (and trigger source). */
+	std::vector<RecorderChannel> channels;
+	uint32_t trigEdge = RecorderProtocol::kTrigNone;
+	uint32_t trigSourceAddr = 0u;
+	uint32_t trigVarType = 0u;
+	uint32_t trigLevelBits = 0u;
+	double trigPositionPercent = 50.0;
+	bool tooManyVars = false;
+	bool noFloatTrig = false;
+	{
+		std::lock_guard<std::mutex> lock(*mtx);
+		auto group = plotGroupHandler->getActiveGroup();
+		if (!group)
+			return ReaderError::EmptySampleList;
+
+		auto addVarChannel = [&](Variable* var)
+		{
+			if (!isReadableVariable(var))
+				return;
+			for (const auto& ch : channels)
+				if (ch.address == var->getAddress() && ch.size == var->getSize())
+					return;
+			if (channels.size() >= info->maxVariables)
+			{
+				tooManyVars = true;
+				return;
+			}
+			channels.push_back({var->getAddress(), var->getSize(), 0u, var->getType()});
+		};
+
+		for (const auto& [name, entry] : *group)
+		{
+			if (!entry.visibility || !entry.plot || entry.plot->getArrayDisplay())
+				continue;
+			for (const auto& [serName, ser] : entry.plot->getSeriesMap())
+				if (ser->visible)
+					addVarChannel(ser->var);
+			if (entry.plot->getType() == Plot::Type::XY)
+				addVarChannel(entry.plot->getXAxisVariable());
+		}
+
+		if (auto* trigVar = getTriggerSource(group->getTrigger()))
+		{
+			const auto& trig = group->getTrigger();
+			if (trig.type == Trigger::Type::EDGE && (trig.edge == Trigger::Edge::RISING || trig.edge == Trigger::Edge::FALLING))
+			{
+				if (trigVar->getType() == Variable::Type::F32 && !info->floatSupport)
+					noFloatTrig = true;
+				else
+				{
+					addVarChannel(trigVar);
+					trigSourceAddr = trigVar->getAddress();
+					trigVarType = static_cast<uint32_t>(trigVar->getType());
+					trigEdge = trig.edge == Trigger::Edge::FALLING ? RecorderProtocol::kTrigFalling : RecorderProtocol::kTrigRising;
+					trigPositionPercent = std::clamp(trig.positionPercent, 0.0, 100.0);
+					if (trigVar->getType() == Variable::Type::F32)
+					{
+						const float lvl = static_cast<float>(trig.level);
+						std::memcpy(&trigLevelBits, &lvl, sizeof(uint32_t));
+					}
+					else if (trigVar->getType() == Variable::Type::I8 || trigVar->getType() == Variable::Type::I16 ||
+							 trigVar->getType() == Variable::Type::I32)
+					{
+						const int32_t lvl = static_cast<int32_t>(std::llround(trig.level));
+						trigLevelBits = static_cast<uint32_t>(lvl);
+					}
+					else
+					{
+						const long long lvl = std::clamp<long long>(std::llround(trig.level), 0LL, 0xFFFFFFFFLL);
+						trigLevelBits = static_cast<uint32_t>(lvl);
+					}
+				}
+			}
+		}
+	}
+
+	if (noFloatTrig)
+	{
+		setRecorderError("板端高速采样未开启浮点触发支持（GS32SCOPE_REC_FLOAT_SUPPORT = 0），无法对浮点变量设置触发。");
+		return ReaderError::RecorderError;
+	}
+	if (tooManyVars)
+	{
+		setRecorderError("高速采样变量数超过板端上限（最多 " + std::to_string(info->maxVariables) +
+						 " 个），请减少可见变量或增大 GS32SCOPE_REC_MAX_VARS。");
+		return ReaderError::RecorderError;
+	}
+	if (channels.empty())
+		return ReaderError::EmptySampleList;
+
+	uint32_t packSize = 0u;
+	for (auto& ch : channels)
+	{
+		ch.packOffset = packSize;
+		packSize += ch.size;
+	}
+	const uint32_t maxSamples = packSize ? (info->maxBufferSize / packSize) : 0u;
+	if (maxSamples < 2u)
+	{
+		setRecorderError("板端高速采样缓冲区容量不足，请增大 GS32SCOPE_REC_BUFFER_SIZE 或减少变量。");
+		return ReaderError::RecorderError;
+	}
+
+	const uint32_t preTriggerSamples = trigEdge != RecorderProtocol::kTrigNone
+		? std::clamp(static_cast<uint32_t>(std::lround(double(maxSamples) * trigPositionPercent / 100.0)), 0u, maxSamples - 1u)
+		: 0u;
+
+	const uint32_t ctrl = info->ctrlAddr;
+	using H = RecorderProtocol::HeaderLayout;
+	using T = RecorderProtocol::TriggerLayout;
+	if (!writeU32(ctrl + offsetof(H, state), RecorderProtocol::kStateIdle))
+		return ReaderError::ReadFailed;
+
+	if (!writeU32(ctrl + offsetof(H, variableCount), static_cast<uint32_t>(channels.size())) ||
+		!writeU32(ctrl + offsetof(H, packSize), packSize) ||
+		!writeU32(ctrl + offsetof(H, maxSamples), maxSamples) ||
+		!writeU32(ctrl + offsetof(H, sampleCount), 0u) ||
+		!writeU32(ctrl + offsetof(H, writeIndex), 0u) ||
+		!writeU32(ctrl + offsetof(H, startIndex), 0u) ||
+		!writeU32(ctrl + offsetof(H, trigSampleIndex), 0u) ||
+		!writeU32(ctrl + offsetof(H, samplesToSkip), 0u) ||
+		!writeU32(ctrl + offsetof(H, trigger) + offsetof(T, sourceAddress), trigSourceAddr) ||
+		!writeU32(ctrl + offsetof(H, trigger) + offsetof(T, varType), trigVarType) ||
+		!writeU32(ctrl + offsetof(H, trigger) + offsetof(T, edge), trigEdge) ||
+		!writeU32(ctrl + offsetof(H, trigger) + offsetof(T, levelBits), trigLevelBits) ||
+		!writeU32(ctrl + offsetof(H, trigger) + offsetof(T, preTriggerSamples), preTriggerSamples))
+		return ReaderError::ReadFailed;
+
+	const uint32_t listBase = ctrl + RecorderProtocol::sampleListOffset();
+	for (uint32_t i = 0u; i < channels.size(); ++i)
+	{
+		if (!writeU32(listBase + i * 8u, channels[i].address) ||
+			!writeU32(listBase + i * 8u + 4u, channels[i].size))
+			return ReaderError::ReadFailed;
+	}
+
+	if (!writeU32(ctrl + offsetof(H, state), RecorderProtocol::kStateArmed))
+		return ReaderError::ReadFailed;
+
+	session.active = true;
+	session.triggerEnabled = (trigEdge != RecorderProtocol::kTrigNone);
+	session.ctrlAddr = ctrl;
+	session.bufferAddr = ctrl + RecorderProtocol::bufferOffset(info->maxVariables);
+	session.timebaseNs = info->timebaseNs;
+	session.packSize = packSize;
+	session.maxSamples = maxSamples;
+	session.samplesToSkip = 0u;
+	session.channels = std::move(channels);
+	session.rawBytes.resize(size_t(maxSamples) * packSize);
+	session.timeBuf.resize(maxSamples);
+
+	if (logger)
+		logger->info("High-speed recorder started: {} vars ({} B/pt) x {} pts @ {} ns ({:.1f} Hz), preTrig={}",
+					 session.channels.size(), session.packSize, session.maxSamples, session.timebaseNs,
+					 1e9 / double(session.timebaseNs), preTriggerSamples);
+	return ReaderError::None;
+}
+
+ViewerDataHandler::ReaderError ViewerDataHandler::pollRecorderSession(RecorderSession& session)
+{
+	using H = RecorderProtocol::HeaderLayout;
+	uint8_t statusBytes[32] = {};
+	if (!debugProbe->readMemory(session.ctrlAddr, statusBytes, sizeof(statusBytes)))
+		return ReaderError::ReadFailed;
+
+	const uint32_t state = SerialProtocol::loadLE(statusBytes + offsetof(H, state), 4);
+	if (state != RecorderProtocol::kStateReady)
+	{
+		if (state == RecorderProtocol::kStateIdle)
+		{
+			uint8_t armLe[4];
+			SerialProtocol::storeLE(armLe, 4, RecorderProtocol::kStateArmed);
+			if (!debugProbe->writeMemory(session.ctrlAddr + offsetof(H, state), armLe, 4))
+				return ReaderError::ReadFailed;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		return ReaderError::None;
+	}
+
+	waitingForTrigger_.store(false);
+	const uint32_t sampleCount = std::clamp(SerialProtocol::loadLE(statusBytes + offsetof(H, sampleCount), 4), 1u, session.maxSamples);
+	const uint32_t startIdx = SerialProtocol::loadLE(statusBytes + offsetof(H, startIndex), 4) % session.maxSamples;
+	const uint32_t trigIdx = SerialProtocol::loadLE(statusBytes + offsetof(H, trigSampleIndex), 4);
+
+	const uint32_t bytesToRead = (startIdx == 0u && sampleCount < session.maxSamples)
+		? (sampleCount * session.packSize)
+		: (session.maxSamples * session.packSize);
+	if (!debugProbe->readMemory(session.bufferAddr, session.rawBytes.data(), bytesToRead))
+		return ReaderError::ReadFailed;
+
+	const double dt = double(session.timebaseNs) * 1e-9 * double(session.samplesToSkip + 1u);
+	session.timeBuf.resize(sampleCount);
+	for (uint32_t i = 0u; i < sampleCount; ++i)
+		session.timeBuf[i] = double(i) * dt;
+
+	const double triggerTime = double(std::min(trigIdx, sampleCount - 1u)) * dt;
+	if (session.triggerEnabled)
+	{
+		triggerCount_.fetch_add(1);
+		std::lock_guard<std::mutex> infoLock(triggerInfoMtx_);
+		lastTriggerTime_ = triggerTime;
+		hasLastTrigger_ = true;
+	}
+
+	{
+		std::lock_guard<std::mutex> lock(*mtx);
+		std::unordered_map<uint32_t, uint32_t> addrToCh;
+		for (uint32_t ch = 0u; ch < session.channels.size(); ++ch)
+			addrToCh[session.channels[ch].address] = ch;
+
+		std::unordered_map<Variable*, std::vector<double>> decodedVars;
+		auto decodeVar = [&](Variable* var) -> const std::vector<double>*
+		{
+			if (!var)
+				return nullptr;
+			if (auto it = decodedVars.find(var); it != decodedVars.end())
+				return &it->second;
+			auto chIt = addrToCh.find(var->getAddress());
+			if (chIt == addrToCh.end())
+				return nullptr;
+			const auto& ch = session.channels[chIt->second];
+			auto& vec = decodedVars[var];
+			vec.resize(sampleCount);
+			for (uint32_t i = 0u; i < sampleCount; ++i)
+			{
+				const uint32_t phys = (startIdx + i) % session.maxSamples;
+				const uint32_t raw = SerialProtocol::loadLE(session.rawBytes.data() + size_t(phys) * session.packSize + ch.packOffset, ch.size);
+				var->setRawValue(raw);
+				vec[i] = var->transformToDouble();
+			}
+			return &vec;
+		};
+
+		if (auto group = plotGroupHandler->getActiveGroup())
+		{
+			for (auto& [plotName, plotElem] : *group)
+			{
+				if (!plotElem.visibility || !plotElem.plot || plotElem.plot->getArrayDisplay())
+					continue;
+				auto& plot = *plotElem.plot;
+				if (plot.getType() == Plot::Type::CURVE)
+				{
+					plot.getXAxisSeries()->replaceAll(session.timeBuf);
+					plot.hasTriggerTime = session.triggerEnabled;
+					plot.triggerTime = triggerTime;
+					for (auto& [serName, ser] : plot.getSeriesMap())
+						if (ser->visible)
+							if (const auto* vals = decodeVar(ser->var))
+								ser->buffer->replaceAll(*vals);
+				}
+				else if (plot.getType() == Plot::Type::XY)
+				{
+					if (const auto* xVals = decodeVar(plot.getXAxisVariable()))
+						plot.getXAxisSeries()->replaceAll(*xVals);
+					for (auto& [serName, ser] : plot.getSeriesMap())
+						if (ser->visible)
+							if (const auto* yVals = decodeVar(ser->var))
+								ser->buffer->replaceAll(*yVals);
+				}
+				else
+				{
+					for (auto& [serName, ser] : plot.getSeriesMap())
+						if (ser->visible)
+							if (const auto* vals = decodeVar(ser->var); vals && !vals->empty())
+								ser->buffer->addPoint(vals->back());
+				}
+			}
+		}
+	}
+
+	frameCount_.fetch_add(1);
+
+	if (singleShot.exchange(false))
+	{
+		stopRecorderSession(session);
+		setState(State::STOP);
+		return ReaderError::None;
+	}
+
+	uint8_t armLe[4];
+	SerialProtocol::storeLE(armLe, 4, RecorderProtocol::kStateArmed);
+	if (!debugProbe->writeMemory(session.ctrlAddr + offsetof(H, state), armLe, 4))
+		return ReaderError::ReadFailed;
+	waitingForTrigger_.store(session.triggerEnabled);
+	return ReaderError::None;
+}
+
+void ViewerDataHandler::stopRecorderSession(RecorderSession& session)
+{
+	if (!session.active)
+		return;
+	if (debugProbe)
+	{
+		uint8_t idleLe[4] = {0, 0, 0, 0};
+		debugProbe->writeMemory(session.ctrlAddr + offsetof(RecorderProtocol::HeaderLayout, state), idleLe, 4);
+	}
+	session.active = false;
 }
 
 void ViewerDataHandler::prepareCSVFile()

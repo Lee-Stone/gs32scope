@@ -19,8 +19,10 @@
 
 ### 1.2 SERIAL 协议 1.2（`SerialDebugProbe.cpp` & `gs32link/drivers/GS32Scope`）
 - **握手符号**：`volatile const GS32Scope_DriverInfo ____serialDriverSettings = {1u, 2u, GS32SCOPE_MAX_VARIABLES};`（3 个 `uint32_t`），驱动内部 `permitted()` 自动放行只读，确保 `--gc-sections` 不会裁掉且上位机可通过 GDB 解析其地址。
-- **校验算法（极易踩坑）**：协议 1.2 的 16 位校验查表每项按 8 步多项式迭代生成，但报文更新每个半字节时只**右移 4 位**（见 `GS32ScopeProtocol.h` 的 `GS32Scope_crc`）。**切勿替换为标准 CRC-16/MODBUS**，否则握手校验必失败。
-- **FTDI 串口低延迟**：Windows 默认 16 ms 聚合延迟会把轮询串口采样卡在约 63 Hz；`SerialDebugProbe` 对匹配的 FTDI COM 口在连接期间启用 1 ms 延迟（三标量 460800 可达约 953 Hz），断开时恢复原延迟值。
+- **校验算法（极易踩坑）**：协议 1.2 的 16 位校验查表每项按 8 步多项式迭代生成，但报文更新每个半字节时只**右移 4 位**（见 `GS32Scope.c` 的 `crc16` 与 `src/MemoryReader/SerialProtocol.hpp`）。**切勿替换为标准 CRC-16/MODBUS**，否则握手校验必失败。
+- **FTDI 串口低延迟与速率上限**：Windows 默认 16 ms 聚合延迟会把轮询串口采样卡在约 63 Hz；`SerialDebugProbe` 对匹配的 FTDI COM 口在连接期间启用 1 ms 延迟（460800 下 2~3 标量可达 ~950~993 Hz），断开时恢复原延迟值。但协议 1.2 属于主机问答式轮询，受 USB 往返底噪限制实测上限约 1~1.5 kHz；**用户已明确后续 SERIAL 侧可能需要 10 kHz+ 采样率**，届时需扩展板端主动连续推流模式（绕开单次问答往返）。
+- **串口数组读取与发送回调注意**：XY 图数组显示通过 `GS32SCOPE_READ_BUFFER` 按每块最大 255 字节分块读取，板端需将整个数组 `{ arr, sizeof(arr), false }` 注册到 `GS32Scope_Region` 表，且 `GS32Scope_send()` 必须能完整发完 255 字节（使用 `SCI_writeCharBlockingFIFO` 或发送缓冲/DMA，不可直接循环 `SCI_writeCharNonBlocking` 否则超过 16 字节 TX FIFO 会丢字节）。
+- **高速采样 ABI 与板端驱动兼容约束（`GS32ScopeRecorder.c/.h` & `GS32Scope.c/.h`，JTAG / SERIAL 通用）**：板端仅需在 `GS32ScopeRecorder.h` 配置 4 个宏并在高速定时中断末尾调用 `GS32Scope_recorderStep()`（无需初始化函数）。`____recorderSettings` 为编译期静态只读元数据（`REC1` 魔数、版本、时基、缓冲大小、最大变量数、浮点触发支持）；`____recorder` 前 60 字节为固定偏移控制头，后接 `sampleList[maxVariables]`（每项 8 字节）与按字节紧凑打包的环形缓冲 `buffer[maxBufferSize]`（偏移 `60 + maxVariables * 8`），与用户修改宏尺寸完全解耦。ELF GCC 下 `GS32Scope.c` 通过弱符号 `GS32Scope_recorderPermit()` 自动放行高速采样块，MinGW PE-COFF 构建以 `#if defined(__GNUC__) && defined(__ELF__)` 隔离以保证独立链接通过。板端驱动代码禁止使用 C11 `_Static_assert`（改用 `#if ... #error` 与 `typedef char ...[(expr) ? 1 : -1];` 兼容 C99/C11 与 Eclipse CDT），所有注释统一采用英文 `/* ... */` 格式。上位机通过 `GdbParser::findRecorderAddresses()` 一次 GDB 查询解析两符号并在「采集设置 → 高速采样」检测展示 5 项只读参数，按环形 `startIndex` 展开支持预触发与 `ScrollingBuffer::replaceAll()` 无闪烁刷新。
 - **GS32 SDK SCI 驱动注意（`uart_v30`）**：
   - 在非 FIFO 模式下，调用 `SCI_clearInterruptStatus(base, SCI_INT_RXRDY_BRKDT)` 会触发 `SCI_performSoftwareReset(base)`；
   - 推荐使用硬件 FIFO + `SCI_INT_RXFF`（`SCI_FIFO_RX1`）+ `UART_writeCharArray()`，中断中清除 `SCI_INT_RXFF` 仅写 `RXFFINTCLR`，不会误复位外设。
@@ -39,7 +41,7 @@
 - **柱状图拖放崩溃避坑**：柱状图绘制帧内拖放会修改变量列表，必须在消费完已生成的位置/数值数组后再处理拖放，避免越界。
 - **曲线跟随与坐标轴**：曲线 `followTime` 仅控制时间轴滚动，`x_auto_follow` 控制跟随时是否采用配置视口宽度；XY 图 X 轴使用独立 `x_auto_fit`；新建曲线/XY 默认关闭 X/Y 自动适应，采样中点击或滚轮暂停跟随，双击按当前量程恢复滚动，停止保持量程。
 - **XY 数组显示**：ELF 一维数组通过 GDB 解析元素类型与长度，使用 `&arr` 作为首元素地址（不是 `&arr[N]`）；切换数组模式以点击「完成」为提交点并清空原绑定；启动或单次采样分块读取整组数组并发布快照，连续循环不重复读取。
-- **多窗格布局持久化**：`GuiPlots.cpp` 首次停靠窗口必须使用 `ImGuiCond_FirstUseEver`（不能用 `ImGuiCond_Once`），否则每次重启都会把 `imgui.ini` 里保存的多窗格分屏布局重置回单一主停靠区。
+- **多窗格布局持久化与防浮窗**：`imgui.ini` 默认必须带 `[Docking][Data]` 及 `DockId`；`GuiFeatures.cpp` 维护右侧绘图区节点 `plotDockSpaceId_`，`GuiPlots.cpp` 首次绘制组件时仅在 `FindWindowSettings` 无有效 `DockId` 时按 `ImGuiCond_Once` 停靠到 `plotDockSpaceId_`（已有自定义分屏 `DockId` 保持不动）；`CMakeLists.txt` 仅在目标目录缺少 `imgui.ini` 时复制默认模板，避免每次重编覆盖本地布局。
 - **第三方中文化保留**：`third_party/implot/implot.cpp` 已做右键菜单中文化、`third_party/imgui/imgui.cpp` 调整了 `DOCKING_SPLITTER_SIZE = 6.0f`，升级第三方库时注意保留补丁。
 
 ---

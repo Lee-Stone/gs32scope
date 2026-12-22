@@ -1,6 +1,7 @@
 #include "Gui.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 
 namespace
@@ -90,7 +91,10 @@ void Gui::acqusitionSettingsViewer()
 	const float scale = GuiHelper::contentScale;
 	const float labelW = 190.0f;
 	const float spacing = ImGui::GetStyle().ItemSpacing.x;
+	const float scanW = ImGui::GetFrameHeight();
 	const float helpW = GuiHelper::formHintWidth();
+	const float rightSlotW = std::max(scanW + spacing, helpW);
+	const float helpPad = std::max(0.0f, (rightSlotW - helpW) * 0.5f);
 	if (acqScanRequested_)
 	{
 		acqScanRequested_ = false;
@@ -101,6 +105,11 @@ void Gui::acqusitionSettingsViewer()
 	{
 		const float avail = ImGui::GetContentRegionAvail().x;
 		return std::max(1.0f, avail - reserve);
+	};
+	auto trailingHelp = [&](const char* hint)
+	{
+		ImGui::SameLine(0.0f, spacing + helpPad);
+		ImGui::HelpMarker(hint);
 	};
 
 	ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(8.0f * scale, 2.0f * scale));
@@ -116,6 +125,8 @@ void Gui::acqusitionSettingsViewer()
 			{
 				detectedSerial.reset();
 				serialDetectionError.clear();
+				detectedRecorder.reset();
+				recorderDetectionError.clear();
 				refreshMcpProjectInfo();
 			}
 			std::error_code ec;
@@ -155,17 +166,15 @@ void Gui::acqusitionSettingsViewer()
 		ImGui::HelpMarker("检测到 ELF 文件更新时自动停止采样。");
 
 		GuiHelper::formRow("采样率 [Hz]:");
-		ImGui::SetNextItemWidth(rowInputWidth(helpW));
+		ImGui::SetNextItemWidth(rowInputWidth(rightSlotW));
 		ImGui::InputScalar("##sample", ImGuiDataType_U32, &settings.sampleFrequencyHz, NULL, NULL, "%u");
-		ImGui::SameLine();
-	ImGui::HelpMarker("最大采样频率，实际取决于调试器硬件。");
+		trailingHelp("最大采样频率，实际取决于调试器硬件。");
 		settings.sampleFrequencyHz = std::clamp(settings.sampleFrequencyHz, ViewerDataHandler::minSamplinFrequencyHz, ViewerDataHandler::maxSamplinFrequencyHz);
 
 		GuiHelper::formRow("视口宽度 [ms]:");
-		ImGui::SetNextItemWidth(rowInputWidth(helpW));
+		ImGui::SetNextItemWidth(rowInputWidth(rightSlotW));
 		ImGui::InputScalar("##viewportWidthMs", ImGuiDataType_U32, &settings.viewportWidthMs, NULL, NULL, "%u");
-		ImGui::SameLine();
-		ImGui::HelpMarker("采样过程中显示的时间窗口宽度（毫秒），也用作触发窗口宽度。");
+		trailingHelp("采样过程中显示的时间窗口宽度（毫秒），也用作触发窗口宽度。");
 		settings.viewportWidthMs = std::clamp(settings.viewportWidthMs, 1u, 3600000u);
 
 		GuiHelper::endForm();
@@ -184,17 +193,20 @@ void Gui::acqusitionSettingsViewer()
 			scanProbeDevices(probeSettings);
 			detectedSerial.reset();
 			serialDetectionError.clear();
+			detectedRecorder.reset();
+			recorderDetectionError.clear();
 		}
 
 		const bool serial = probeSettings.debugProbe == IDebugProbe::Serial;
 		GuiHelper::formRow(serial ? "串口:" : "已连接设备:");
 		{
-			const float scanW = ImGui::GetFrameHeight();
-			ImGui::SetNextItemWidth(rowInputWidth(scanW + spacing));
+			ImGui::SetNextItemWidth(rowInputWidth(rightSlotW));
 			if (drawProbeDeviceSelector("##debugProbeSN", probeSettings))
 			{
 				detectedSerial.reset();
 				serialDetectionError.clear();
+				detectedRecorder.reset();
+				recorderDetectionError.clear();
 			}
 			ImGui::SameLine();
 			if (GuiHelper::iconButton("##scanProbe", 0xf021))
@@ -213,7 +225,7 @@ void Gui::acqusitionSettingsViewer()
 
 			GuiHelper::formRow("波特率:");
 			const std::string baudPreview = std::to_string(probeSettings.serialBaud);
-			ImGui::SetNextItemWidth(rowInputWidth(helpW));
+			ImGui::SetNextItemWidth(rowInputWidth(rightSlotW));
 			if (ImGui::BeginCombo("##serialBaud", baudPreview.c_str()))
 			{
 				for (const uint32_t rate : kSerialBaudRates)
@@ -227,6 +239,8 @@ void Gui::acqusitionSettingsViewer()
 							probeSettings.serialBaud = rate;
 							detectedSerial.reset();
 							serialDetectionError.clear();
+							detectedRecorder.reset();
+							recorderDetectionError.clear();
 						}
 					}
 					if (selected)
@@ -234,8 +248,7 @@ void Gui::acqusitionSettingsViewer()
 				}
 				ImGui::EndCombo();
 			}
-			ImGui::SameLine();
-			ImGui::HelpMarker("须与板端一致，使用 8 数据位、1 停止位、无校验。");
+			trailingHelp("须与板端一致，使用 8 数据位、1 停止位、无校验。");
 
 			GuiHelper::formRow("板端驱动:");
 			ImGui::BeginDisabled(probeSettings.serialPort.empty() || probeSettings.serialBaud == 0);
@@ -267,10 +280,9 @@ void Gui::acqusitionSettingsViewer()
 		else
 		{
 			GuiHelper::formRow("JTAG 速度 [kHz]:");
-			ImGui::SetNextItemWidth(rowInputWidth(helpW));
+			ImGui::SetNextItemWidth(rowInputWidth(rightSlotW));
 			ImGui::InputScalar("##speed", ImGuiDataType_U32, &probeSettings.speedkHz, NULL, NULL, "%u");
-			ImGui::SameLine();
-			ImGui::HelpMarker("JTAG 调试时钟频率，默认 4000 kHz。");
+			trailingHelp("JTAG 调试时钟频率，默认 4000 kHz。");
 
 			GuiHelper::formRow("目标:");
 			ImGui::TextUnformatted("RISC-V");
@@ -281,6 +293,86 @@ void Gui::acqusitionSettingsViewer()
 
 	if (probeSettings.speedkHz == 0)
 		probeSettings.speedkHz = 4000;
+
+	GuiHelper::sectionHeader("高速采样");
+	if (GuiHelper::beginForm("##acqRecorderForm", labelW))
+	{
+		GuiHelper::formRow("启用高速采样:");
+		if (ImGui::Checkbox("##enableRecorder", &settings.recorderEnabled) && !settings.recorderEnabled)
+		{
+			detectedRecorder.reset();
+			recorderDetectionError.clear();
+		}
+		ImGui::SameLine();
+		ImGui::BeginDisabled(!settings.recorderEnabled);
+		if (ImGui::Button("检测驱动##detectRecorder"))
+		{
+			const std::string absElf = convertProjectPathToAbsolute(projectElfPath);
+			viewerDataHandler->setSettings(settings);
+			viewerDataHandler->setProbeSettings(probeSettings);
+			updateActiveProbe(probeSettings);
+			viewerDataHandler->setElfPath(absElf);
+			if (serialProbe)
+				serialProbe->setElfFile(absElf, settings.gdbCommand);
+			std::string detailError;
+			detectedRecorder = viewerDataHandler->detectRecorder(detailError);
+			if (detectedRecorder)
+				recorderDetectionError.clear();
+			else
+			{
+				if (logger && !detailError.empty())
+					logger->warn("Recorder detection failed: {}", detailError);
+				recorderDetectionError = "未检测到高速采样驱动，请检查板端驱动配置";
+			}
+		}
+		ImGui::EndDisabled();
+		if (settings.recorderEnabled && !detectedRecorder && !recorderDetectionError.empty())
+		{
+			ImGui::SameLine();
+			ImGui::AlignTextToFramePadding();
+			ImGui::PushStyleColor(ImGuiCol_Text, GuiHelper::errorTextColor());
+			ImGui::TextWrapped("%s", recorderDetectionError.c_str());
+			ImGui::PopStyleColor();
+		}
+
+		if (settings.recorderEnabled)
+		{
+			auto showRow = [](const char* label, const std::string& value)
+			{
+				GuiHelper::formRow(label);
+				ImGui::AlignTextToFramePadding();
+				ImGui::TextUnformatted(value.c_str());
+			};
+
+			if (detectedRecorder)
+			{
+				const double freqHz = 1e9 / double(detectedRecorder->timebaseNs);
+				char freqBuf[64];
+				if (freqHz >= 1e6)
+					std::snprintf(freqBuf, sizeof(freqBuf), "%.6g MHz", freqHz / 1e6);
+				else if (freqHz >= 1e3)
+					std::snprintf(freqBuf, sizeof(freqBuf), "%.6g kHz", freqHz / 1e3);
+				else
+					std::snprintf(freqBuf, sizeof(freqBuf), "%.6g Hz", freqHz);
+
+				showRow("驱动版本:", std::to_string(detectedRecorder->version) + "." + std::to_string(detectedRecorder->revision));
+				showRow("采样时基:", freqBuf);
+				showRow("缓冲区大小:", std::to_string(detectedRecorder->maxBufferSize) + " 字节");
+				showRow("最大变量数:", std::to_string(detectedRecorder->maxVariables));
+				showRow("浮点触发支持:", detectedRecorder->floatSupport ? "支持" : "不支持");
+			}
+			else
+			{
+				showRow("驱动版本:", "-");
+				showRow("采样时基:", "-");
+				showRow("缓冲区大小:", "-");
+				showRow("最大变量数:", "-");
+				showRow("浮点触发支持:", "-");
+			}
+		}
+
+		GuiHelper::endForm();
+	}
 
 	GuiHelper::sectionHeader("数据记录");
 	if (GuiHelper::beginForm("##acqLogForm", labelW))
@@ -309,14 +401,13 @@ void Gui::acqusitionSettingsViewer()
 	if (GuiHelper::beginForm("##acqAdvancedForm", labelW))
 	{
 		GuiHelper::formRow("GDB 命令:");
-		ImGui::SetNextItemWidth(rowInputWidth(helpW));
+		ImGui::SetNextItemWidth(rowInputWidth(rightSlotW));
 		gdbChanged = ImGui::InputText("##gdb", &settings.gdbCommand, 0, NULL, NULL);
-		ImGui::SameLine();
-		ImGui::HelpMarker("用于解析 *.elf 的 GDB 可执行文件。");
+		trailingHelp("用于解析 *.elf 的 GDB 可执行文件。");
 
 		GuiHelper::formRow("MCP 端口:");
 		uint32_t port = mcpPort_;
-		ImGui::SetNextItemWidth(rowInputWidth(helpW));
+		ImGui::SetNextItemWidth(rowInputWidth(rightSlotW));
 		if (ImGui::InputScalar("##mcpPort", ImGuiDataType_U32, &port, NULL, NULL, "%u"))
 		{
 			mcpPort_ = std::clamp(port, 1u, 65535u);
@@ -328,8 +419,7 @@ void Gui::acqusitionSettingsViewer()
 				mcpServer->setProjectInfo(projectConfigPath, convertProjectPathToAbsolute(projectElfPath));
 			}
 		}
-		ImGui::SameLine();
-		ImGui::HelpMarker("MCP 本地端口，默认 8765，被占用时自动递增。");
+		trailingHelp("MCP 本地端口，默认 8765，被占用时自动递增。");
 
 		GuiHelper::endForm();
 	}

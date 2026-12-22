@@ -337,8 +337,14 @@ void Gui::drawPlotWindow(std::shared_ptr<Plot> plot)
 	static std::set<std::string> seenWindows;
 	const std::string windowName = plot->getName();
 	const bool firstTime = !seenWindows.contains(windowName);
-	if (firstTime && mainDockSpaceId_)
-		ImGui::SetNextWindowDockID(mainDockSpaceId_, ImGuiCond_FirstUseEver);
+	if (firstTime)
+	{
+		const ImGuiID targetDock = plotDockSpaceId_ ? plotDockSpaceId_ : mainDockSpaceId_;
+		const ImGuiWindowSettings* saved = ImGui::FindWindowSettings(ImHashStr(windowName.c_str()));
+		const bool hasValidDock = saved && saved->DockId != 0 && ImGui::DockBuilderGetNode(saved->DockId) != nullptr;
+		if (targetDock && !hasValidDock)
+			ImGui::SetNextWindowDockID(targetDock, ImGuiCond_Once);
+	}
 
 	ImGuiWindowClass plotClass;
 	plotClass.DockNodeFlagsOverrideSet = ImGuiDockNodeFlags_NoWindowMenuButton | ImGuiDockNodeFlags_NoCloseButton;
@@ -450,13 +456,22 @@ void Gui::drawPlotCurve(std::shared_ptr<Plot> plot)
 			if (plot->hasTriggerTime)
 				triggerTime = plot->triggerTime;
 		}
+		const bool frameMode = viewerDataHandler->isFrameCaptureActive() || viewerDataHandler->getSettings().recorderEnabled;
 		if (triggerView)
 			ImPlot::SetupAxisLimits(ImAxis_X1, triggerView->Min, triggerView->Max, ImPlotCond_Always);
 		else if (following && size > 0)
 		{
-			const double width = plot->xAutoFollow ? viewportWidth : xAxis.Range.Size();
-			const double maxX = std::max(width, latestTime);
-			ImPlot::SetupAxisLimits(ImAxis_X1, maxX - width, maxX, ImPlotCond_Always);
+			if (frameMode)
+			{
+				const double endX = latestTime > 0.0 ? latestTime : 0.001;
+				ImPlot::SetupAxisLimits(ImAxis_X1, 0.0, endX, ImPlotCond_Always);
+			}
+			else
+			{
+				const double width = plot->xAutoFollow ? viewportWidth : xAxis.Range.Size();
+				const double maxX = std::max(width, latestTime);
+				ImPlot::SetupAxisLimits(ImAxis_X1, maxX - width, maxX, ImPlotCond_Always);
+			}
 		}
 
 		if (plot->yManualLimits)
@@ -500,7 +515,7 @@ void Gui::drawPlotCurve(std::shared_ptr<Plot> plot)
 		}
 
 		if (triggerTime)
-			ImPlot::TagX(*triggerTime, GuiHelper::orange, "T %.3f s", *triggerTime);
+			ImPlot::TagX(*triggerTime, GuiHelper::orange, "T %s", formatTimeValue(*triggerTime).c_str());
 
 		plot->setIsHovered(ImPlot::IsPlotHovered());
 

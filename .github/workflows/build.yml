@@ -84,7 +84,8 @@ jobs:
                   'GS32Scope用户手册.pdf',
                   'drivers/GS32Scope/GS32Scope.c',
                   'drivers/GS32Scope/GS32Scope.h',
-                  'drivers/GS32Scope/GS32ScopeProtocol.h'
+                  'drivers/GS32Scope/GS32ScopeRecorder.c',
+                  'drivers/GS32Scope/GS32ScopeRecorder.h'
               )) {
                   if (!$entries.ContainsKey($file) -or $entries[$file] -le 0) {
                       throw "File missing from release ZIP: $file"

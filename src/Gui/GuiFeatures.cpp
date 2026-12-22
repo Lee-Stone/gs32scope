@@ -81,14 +81,19 @@ void Gui::setStatusMessage(const std::string& message, float seconds)
 
 void Gui::refreshMcpProjectInfo()
 {
+	const std::string absElf = convertProjectPathToAbsolute(projectElfPath);
+	if (viewerDataHandler)
+		viewerDataHandler->setElfPath(absElf);
 	if (serialProbe)
 	{
-		serialProbe->setElfFile(convertProjectPathToAbsolute(projectElfPath), viewerDataHandler->getSettings().gdbCommand);
+		serialProbe->setElfFile(absElf, viewerDataHandler->getSettings().gdbCommand);
 		detectedSerial.reset();
 		serialDetectionError.clear();
 	}
+	detectedRecorder.reset();
+	recorderDetectionError.clear();
 	if (mcpServer)
-		mcpServer->setProjectInfo(projectConfigPath, convertProjectPathToAbsolute(projectElfPath));
+		mcpServer->setProjectInfo(projectConfigPath, absElf);
 }
 
 void Gui::autoSaveProjectTick()
@@ -209,6 +214,18 @@ void Gui::drawMainDockSpace()
 		ImGui::DockBuilderSplitNode(kDockId, ImGuiDir_Left, 0.357f, &left, &right);
 		ImGui::DockBuilderDockWindow("变量查看", left);
 		ImGui::DockBuilderFinish(kDockId);
+		plotDockSpaceId_ = right;
+	}
+	else
+	{
+		ImGuiDockNode* node = ImGui::DockBuilderGetNode(kDockId);
+		if (node && node->ChildNodes[1])
+		{
+			node = node->ChildNodes[1];
+			while (node && node->IsSplitNode() && node->ChildNodes[0])
+				node = node->ChildNodes[0];
+		}
+		plotDockSpaceId_ = node ? node->ID : kDockId;
 	}
 	ImGui::PushStyleColor(ImGuiCol_Separator, GuiHelper::backdropColor());
 	ImGui::DockSpace(kDockId, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_None);

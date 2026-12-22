@@ -129,17 +129,19 @@ target_include_directories(GS32Scope PRIVATE
     third_party
     third_party/nlohmann
     third_party/stb)
-target_include_directories(GS32Scope PRIVATE gs32link/drivers/GS32Scope)
 set_property(TARGET GS32Scope APPEND PROPERTY LINK_DEPENDS
     ${CMAKE_SOURCE_DIR}/gs32link/drivers/GS32Scope/GS32Scope.c
     ${CMAKE_SOURCE_DIR}/gs32link/drivers/GS32Scope/GS32Scope.h
-    ${CMAKE_SOURCE_DIR}/gs32link/drivers/GS32Scope/GS32ScopeProtocol.h)
+    ${CMAKE_SOURCE_DIR}/gs32link/drivers/GS32Scope/GS32ScopeRecorder.c
+    ${CMAKE_SOURCE_DIR}/gs32link/drivers/GS32Scope/GS32ScopeRecorder.h)
 
 if(WIN32)
     target_link_libraries(GS32Scope PRIVATE
         ${CMAKE_SOURCE_DIR}/third_party/GLFW/lib/windows/glfw3.dll
         ${CMAKE_SOURCE_DIR}/third_party/spdlog/lib/windows/libspdlog.dll
         opengl32 ws2_32 winmm nfd -static-libstdc++ -static-libgcc)
+    file(WRITE "${CMAKE_BINARY_DIR}/copy_imgui_ini.cmake"
+        "if(NOT EXISTS \"\${DST}\")\n  file(COPY_FILE \"\${SRC}\" \"\${DST}\")\nendif()\n")
     add_custom_command(TARGET GS32Scope POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             ${CMAKE_SOURCE_DIR}/third_party/GLFW/lib/windows/glfw3.dll
@@ -150,9 +152,10 @@ if(WIN32)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             ${CMAKE_SOURCE_DIR}/third_party/GDB/windows/gdb.exe
             $<TARGET_FILE_DIR:GS32Scope>/gdb.exe
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${CMAKE_SOURCE_DIR}/imgui.ini
-            $<TARGET_FILE_DIR:GS32Scope>/imgui.ini
+        COMMAND ${CMAKE_COMMAND}
+            -DSRC=${CMAKE_SOURCE_DIR}/imgui.ini
+            -DDST=$<TARGET_FILE_DIR:GS32Scope>/imgui.ini
+            -P ${CMAKE_BINARY_DIR}/copy_imgui_ini.cmake
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_SOURCE_DIR}/third_party/fonts
             $<TARGET_FILE_DIR:GS32Scope>/fonts

@@ -113,7 +113,11 @@ void Gui::acqusitionSettingsViewer()
 			const float browseW = 40.0f * scale;
 			ImGui::SetNextItemWidth(rowInputWidth(browseW + spacing));
 			if (ImGui::InputText("##elfPath", &projectElfPath, 0, NULL, NULL))
+			{
+				detectedSerial.reset();
+				serialDetectionError.clear();
 				refreshMcpProjectInfo();
+			}
 			std::error_code ec;
 			if (!std::filesystem::is_regular_file(convertProjectPathToAbsolute(projectElfPath), ec))
 				ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), IM_COL32(218, 55, 61, 255), 4.0f);
@@ -201,15 +205,38 @@ void Gui::acqusitionSettingsViewer()
 
 		if (serial)
 		{
+			static constexpr uint32_t kSerialBaudRates[] = {
+				9600, 19200, 38400, 57600, 115200, 230400, 460800, 500000,
+				576000, 921600, 1000000, 1152000, 1500000, 2000000, 2500000, 3000000};
+			if (probeSettings.serialBaud == 0)
+				probeSettings.serialBaud = 115200;
+
 			GuiHelper::formRow("波特率:");
+			const std::string baudPreview = std::to_string(probeSettings.serialBaud);
 			ImGui::SetNextItemWidth(rowInputWidth(helpW));
-			if (ImGui::InputScalar("##serialBaud", ImGuiDataType_U32, &probeSettings.serialBaud, nullptr, nullptr, "%u"))
+			if (ImGui::BeginCombo("##serialBaud", baudPreview.c_str()))
 			{
-				detectedSerial.reset();
-				serialDetectionError.clear();
+				for (const uint32_t rate : kSerialBaudRates)
+				{
+					const bool selected = probeSettings.serialBaud == rate;
+					const std::string item = std::to_string(rate);
+					if (ImGui::Selectable(item.c_str(), selected))
+					{
+						if (probeSettings.serialBaud != rate)
+						{
+							probeSettings.serialBaud = rate;
+							detectedSerial.reset();
+							serialDetectionError.clear();
+						}
+					}
+					if (selected)
+						ImGui::SetItemDefaultFocus();
+				}
+				ImGui::EndCombo();
 			}
 			ImGui::SameLine();
 			ImGui::HelpMarker("须与板端一致，使用 8 数据位、1 停止位、无校验。");
+
 			GuiHelper::formRow("板端驱动:");
 			ImGui::BeginDisabled(probeSettings.serialPort.empty() || probeSettings.serialBaud == 0);
 			if (ImGui::Button("检测驱动"))
@@ -219,12 +246,23 @@ void Gui::acqusitionSettingsViewer()
 				serialDetectionError = detectedSerial ? "" : serialProbe->getLastErrorMsg();
 			}
 			ImGui::EndDisabled();
-			GuiHelper::formRow("检测状态:");
 			if (detectedSerial)
-				ImGui::Text("驱动 %u.%u，最多 %u 个变量", detectedSerial->version, detectedSerial->revision,
-							detectedSerial->maxVariables);
-			else
-				ImGui::TextWrapped("%s", serialDetectionError.empty() ? "未检测" : serialDetectionError.c_str());
+			{
+				ImGui::SameLine();
+				ImGui::AlignTextToFramePadding();
+				ImGui::PushStyleColor(ImGuiCol_Text, GuiHelper::successTextColor());
+				ImGui::TextWrapped("驱动 %u.%u，最多 %u 个变量", detectedSerial->version, detectedSerial->revision,
+								   detectedSerial->maxVariables);
+				ImGui::PopStyleColor();
+			}
+			else if (!serialDetectionError.empty())
+			{
+				ImGui::SameLine();
+				ImGui::AlignTextToFramePadding();
+				ImGui::PushStyleColor(ImGuiCol_Text, GuiHelper::errorTextColor());
+				ImGui::TextWrapped("%s", serialDetectionError.c_str());
+				ImGui::PopStyleColor();
+			}
 		}
 		else
 		{
@@ -233,10 +271,10 @@ void Gui::acqusitionSettingsViewer()
 			ImGui::InputScalar("##speed", ImGuiDataType_U32, &probeSettings.speedkHz, NULL, NULL, "%u");
 			ImGui::SameLine();
 			ImGui::HelpMarker("JTAG 调试时钟频率，默认 4000 kHz。");
-		}
 
-		GuiHelper::formRow("目标:");
-		ImGui::TextUnformatted("RISC-V");
+			GuiHelper::formRow("目标:");
+			ImGui::TextUnformatted("RISC-V");
+		}
 
 		GuiHelper::endForm();
 	}

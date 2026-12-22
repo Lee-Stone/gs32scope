@@ -43,7 +43,10 @@ std::string Variable::getTypeStr() const
 
 void Variable::setRawValue(uint32_t rawValue)
 {
-	this->rawValue = (rawValue >> shift) & mask;
+	if (type == Type::F32)
+		this->rawValue = rawValue;
+	else
+		this->rawValue = (rawValue >> shift) & mask;
 }
 
 void Variable::setValue(double val)

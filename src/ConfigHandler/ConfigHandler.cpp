@@ -40,6 +40,15 @@ void ConfigHandler::loadVariables()
 	auto varFieldFromID = [](uint32_t id)
 	{ return std::string("var" + std::to_string(id)); };
 
+	auto parseU32 = [](const std::string& text, uint32_t fallback) -> uint32_t
+	{
+		uint32_t parsed = 0;
+		const auto res = std::from_chars(text.data(), text.data() + text.size(), parsed);
+		if (res.ec == std::errc{} && res.ptr == text.data() + text.size())
+			return parsed;
+		return fallback;
+	};
+
 	while (!name.empty())
 	{
 		name = ini->get(varFieldFromID(varId)).get("name");
@@ -53,30 +62,26 @@ void ConfigHandler::loadVariables()
 		if (trackedName != name)
 			newVar->setIsTrackedNameDifferent(true);
 
-		newVar->setAddress(atoi(ini->get(varFieldFromID(varId)).get("address").c_str()));
-		newVar->setType(static_cast<Variable::Type>(atoi(ini->get(varFieldFromID(varId)).get("type").c_str())));
-		const auto lengthText = ini->get(varFieldFromID(varId)).get("array_length");
-		uint32_t arrayLength = 0;
-		const auto lengthResult = std::from_chars(lengthText.data(), lengthText.data() + lengthText.size(), arrayLength);
-		if (lengthResult.ec == std::errc{} && lengthResult.ptr == lengthText.data() + lengthText.size())
-			newVar->setArrayLength(arrayLength);
-		newVar->setColor(static_cast<uint32_t>(atol(ini->get(varFieldFromID(varId)).get("color").c_str())));
-		newVar->setShift(atoi(ini->get(varFieldFromID(varId)).get("shift").c_str()));
+		newVar->setAddress(parseU32(ini->get(varFieldFromID(varId)).get("address"), 0u));
+		newVar->setType(static_cast<Variable::Type>(parseU32(ini->get(varFieldFromID(varId)).get("type"), 0u)));
+		newVar->setArrayLength(parseU32(ini->get(varFieldFromID(varId)).get("array_length"), 0u));
+		newVar->setColor(parseU32(ini->get(varFieldFromID(varId)).get("color"), 0xFFFFFFFFu));
+		newVar->setShift(parseU32(ini->get(varFieldFromID(varId)).get("shift"), 0u));
 
-		Variable::HighLevelType highLevelType = static_cast<Variable::HighLevelType>(atoi(ini->get(varFieldFromID(varId)).get("high_level_type").c_str()));
+		Variable::HighLevelType highLevelType = static_cast<Variable::HighLevelType>(parseU32(ini->get(varFieldFromID(varId)).get("high_level_type"), 0u));
 		newVar->setHighLevelType(highLevelType);
 		if (newVar->isFractional())
 		{
 			fractionalBaseVariableNames[name] = ini->get(varFieldFromID(varId)).get("base_variable");
 
-			Variable::Fractional frac = {.fractionalBits = static_cast<uint32_t>(atoi(ini->get(varFieldFromID(varId)).get("frac").c_str())),
+			Variable::Fractional frac = {.fractionalBits = parseU32(ini->get(varFieldFromID(varId)).get("frac"), 15u),
 										 .base = atof(ini->get(varFieldFromID(varId)).get("base").c_str()),
 										 .baseVariable = nullptr};
 			newVar->setFractional(frac);
 		}
-		uint32_t mask = atoi(ini->get(varFieldFromID(varId)).get("mask").c_str());
+		uint32_t mask = parseU32(ini->get(varFieldFromID(varId)).get("mask"), 0xFFFFFFFFu);
 		if (mask == 0)
-			mask = 0xFFFFFFFF;
+			mask = 0xFFFFFFFFu;
 		newVar->setMask(mask);
 
 		std::string shouldUpdateFromElf = ini->get(varFieldFromID(varId)).get("should_update_from_elf");

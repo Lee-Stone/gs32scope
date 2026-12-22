@@ -208,7 +208,7 @@ uint32_t GuiHelper::hexStringToDecimal(const std::string& hexStr)
 	if (hexStr.size() >= 2 && (hexStr[0] == '0' && (hexStr[1] == 'x' || hexStr[1] == 'X')))
 		cleanHexStr = hexStr.substr(2);
 
-	uint32_t decimalValue;
+	uint32_t decimalValue = 0;
 	std::stringstream ss;
 	ss << std::hex << cleanHexStr;
 	ss >> decimalValue;

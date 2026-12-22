@@ -1,6 +1,6 @@
 # GS32Scope — 技术记忆、硬件约束与踩坑记录（MEMORY.md）
 
-> 更新于 2026-12-21。与 [.agent/rules/gs32scope.md](rules/gs32scope.md)、[HANDOFF.md](HANDOFF.md)、[PROJECT_CONTEXT.md](PROJECT_CONTEXT.md)、[TASKS.md](TASKS.md) 配套。
+> 更新于 2026-12-22。与 [.agent/rules/gs32scope.md](rules/gs32scope.md)、[HANDOFF.md](HANDOFF.md)、[PROJECT_CONTEXT.md](PROJECT_CONTEXT.md)、[TASKS.md](TASKS.md) 配套。
 
 ---
 
@@ -44,6 +44,7 @@
 
 ## 3. 数据、配置与 MCP 避坑清单
 
+- **Windows LLP64 `uint32_t` 配置解析避坑**：Windows x64 下 `int` 与 `long` 均为有符号 32 位，对无符号 32 位值（如 `mask = 4294967295` = `0xFFFFFFFF`、`color = 0xFFxxxxxx`、高位内存地址）使用 `atoi`/`atol` 会溢出钳位到 `0x7FFFFFFF`，进而清除 `float`/`int32_t` 的第 31 位符号位。解析无符号 32 位配置必须使用 `std::from_chars(..., uint32_t)` 或 `std::stoull`，且 `Variable::setRawValue()` 对 `F32` 直接按原值解码不套用位掩码。
 - **MCP HTTP 分片请求**：接收循环内必须每次重新切片 `body = request.substr(headerEnd + 4)`，不能仅在首次 `recv` 取 body，否则分包到达会超时。
 - **触发源隐藏采样**：触发使能时，即使触发源变量所在图表已隐藏，`createSampleList` 也必须包含该触发源变量。
 - **内存上限与 CSV 分离**：`sampleMemoryLimitMB` 仅淘汰内存中旧样本，不限制连续 CSV 落盘；设置了组件采样率限制的变量不写入连续 CSV。

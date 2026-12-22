@@ -32,6 +32,11 @@ inline ImVec4 errorTextColor()
 	return lightTheme ? ImVec4(0.64f, 0.13f, 0.23f, 1.0f) : ImVec4(1.0f, 0.42f, 0.42f, 1.0f);
 }
 
+inline ImVec4 successTextColor()
+{
+	return lightTheme ? ImVec4(0.11f, 0.52f, 0.24f, 1.0f) : ImVec4(0.30f, 0.84f, 0.48f, 1.0f);
+}
+
 static ImVec4 white = (ImVec4)ImColor::HSV(0.0f, 0.0f, 1.0f);
 
 static ImVec4 green = (ImVec4)ImColor::HSV(0.365f, 0.94f, 0.37f);

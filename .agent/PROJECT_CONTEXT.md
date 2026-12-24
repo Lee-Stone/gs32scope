@@ -55,7 +55,9 @@ gs32scope/
 │  ├─ HANDOFF.md / PROJECT_CONTEXT.md / MEMORY.md / TASKS.md
 ├─ .github/
 │  ├─ workflows/build.yml               手动触发 Windows Release 打包与发布
-│  └─ scripts/package-windows.ps1       发行包组装与无编译器 PATH 冒烟验证
+│  └─ scripts/
+│     ├─ build.bat                      双击本地一键检查环境、编译并打包 GS32Scope V1.0.0 至项目根目录
+│     └─ package-windows.ps1            发行包组装与无编译器 PATH 冒烟验证（兼容 PS 5.1 / PS 7）
 ├─ src/
 │  ├─ main.cpp / commons.cpp
 │  ├─ Gui/                              ImGui/ImPlot 界面各模块
@@ -111,7 +113,8 @@ cmake --build build -j8
 - 默认截图目录：`%USERPROFILE%\Pictures\GS32Scope`
 
 ### 3.4 Windows 发行打包与 CI
-- `.github/scripts/package-windows.ps1`：校验 `README.pdf` 为合法 PDF，复制所有运行文件、`drivers/GS32Scope/*`、`LICENSE`、`README.md`、`images/` 与重命名后的 `GS32Scope用户手册.pdf`，并在无编译器 PATH 环境下冒烟测试 `--help`、`gdb.exe --version` 及 `drivers/gs32link_gslink.dll` 导出符号。
+- `.github/scripts/package-windows.ps1`：兼容 Windows PowerShell 5.1 与 PowerShell 7，校验 `README.pdf` 为合法 PDF，复制所有运行文件、`drivers/GS32Scope/*`、`LICENSE`、`README.md`、`images/` 与重命名后的 `GS32Scope用户手册.pdf`，并在无编译器 PATH 环境下冒烟测试 `--help`、`gdb.exe --version` 及 `drivers/gs32link_gslink.dll` 导出符号。
+- `.github/scripts/build.bat`：支持双击运行的本地编译打包脚本，默认编译 `V1.0.0`（可传版本参数），执行版本号与仓库校验、工具链检测（CMake >= 3.16、MinGW-w64 x64、运行库 DLL、PowerShell）、`build-release/` 编译、调用 `package-windows.ps1` 组装与冒烟测试、生成并校验 ZIP，最终输出 `GS32Scope V1.0.0/` 与 `GS32Scope V1.0.0.zip` 至项目根目录。
 - `.github/workflows/build.yml`：手动触发 `workflow_dispatch`，打包 ZIP 并校验关键文件存在且不含 `drivers/GS32Scope/README.md`，随后上传产物并创建 GitHub Release。
 
 ---

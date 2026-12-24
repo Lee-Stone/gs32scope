@@ -464,7 +464,21 @@ void Gui::drawPlotCurve(std::shared_ptr<Plot> plot)
 			if (frameMode)
 			{
 				const double endX = latestTime > 0.0 ? latestTime : 0.001;
-				ImPlot::SetupAxisLimits(ImAxis_X1, 0.0, endX, ImPlotCond_Always);
+				if (plot->xAutoFollow)
+					ImPlot::SetupAxisLimits(ImAxis_X1, 0.0, endX, ImPlotCond_Always);
+				else if (xAxis.Range.Max <= 0.0 || xAxis.Range.Min >= endX)
+				{
+					const double width = xAxis.Range.Size() > 0.0 ? xAxis.Range.Size() : endX;
+					if (triggerTime && width < endX)
+					{
+						const double minX = std::clamp(*triggerTime - width * 0.5, 0.0, endX - width);
+						ImPlot::SetupAxisLimits(ImAxis_X1, minX, minX + width, ImPlotCond_Always);
+					}
+					else
+					{
+						ImPlot::SetupAxisLimits(ImAxis_X1, 0.0, width, ImPlotCond_Always);
+					}
+				}
 			}
 			else
 			{

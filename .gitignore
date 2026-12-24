@@ -1,6 +1,9 @@
 # Build
 build/
 build-*/
+dist/
+/GS32Scope V*/
+/GS32Scope V*.zip
 /drivers/
 *.dll
 out/

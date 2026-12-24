@@ -1,17 +1,19 @@
-﻿#requires -Version 7.0
+﻿#requires -Version 5.1
 param(
     [Parameter(Mandatory)] [string]$BuildDirectory,
     [Parameter(Mandatory)] [string]$OutputDirectory,
-    [Parameter(Mandatory)] [ValidatePattern('^V(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z', Options = 'None')]
-    [string]$Version
+    [Parameter(Mandatory)] [string]$Version
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Version -cnotmatch '^V(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+    throw "Invalid version format: $Version (expected V1.0.0)"
+}
 $build = (Resolve-Path -LiteralPath $BuildDirectory).Path
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $executable = "GS32Scope $Version.exe"
 $manualSource = Join-Path $repo 'README.pdf'
-$manualName = 'GS32Scope用户手册.pdf'
+$manualName = "GS32Scope$([char]0x7528)$([char]0x6237)$([char]0x624B)$([char]0x518C).pdf"
 $pdf = [System.IO.File]::OpenRead($manualSource)
 try {
     $header = [byte[]]::new(5)
@@ -68,9 +70,9 @@ Copy-Item -LiteralPath $manualSource -Destination (Join-Path $package $manualNam
 function Assert-ExecutableOutput([string]$FileName, [string]$Argument, [string]$ExpectedText) {
     $start = [System.Diagnostics.ProcessStartInfo]::new()
     $start.FileName = Join-Path $package $FileName
-    $start.ArgumentList.Add($Argument)
+    $start.Arguments = $Argument
     $start.WorkingDirectory = $package
-    $start.Environment['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+    $start.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
     $start.UseShellExecute = $false
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
@@ -96,17 +98,51 @@ function Assert-ExecutableOutput([string]$FileName, [string]$Argument, [string]$
 Assert-ExecutableOutput $executable '--help' '--project'
 Assert-ExecutableOutput 'gdb.exe' '--version' 'GNU gdb'
 
-$searchPath = [System.Runtime.InteropServices.DllImportSearchPath]::UseDllDirectoryForDependencies -bor
-    [System.Runtime.InteropServices.DllImportSearchPath]::System32
-$driver = [System.Runtime.InteropServices.NativeLibrary]::Load(
-    (Join-Path $package 'drivers/gs32link_gslink.dll'), [object].Assembly, $searchPath
-)
-try {
-    foreach ($symbol in 'gs32_get_version', 'gs32_list_jtag_devices', 'gs32_open', 'gs32_read') {
-        [void][System.Runtime.InteropServices.NativeLibrary]::GetExport($driver, $symbol)
+$driverPath = Join-Path $package 'drivers/gs32link_gslink.dll'
+if ($PSVersionTable.PSVersion.Major -ge 7) {
+    $searchPath = [System.Runtime.InteropServices.DllImportSearchPath]::UseDllDirectoryForDependencies -bor
+        [System.Runtime.InteropServices.DllImportSearchPath]::System32
+    $driver = [System.Runtime.InteropServices.NativeLibrary]::Load($driverPath, [object].Assembly, $searchPath)
+    try {
+        foreach ($symbol in 'gs32_get_version', 'gs32_list_jtag_devices', 'gs32_open', 'gs32_read') {
+            [void][System.Runtime.InteropServices.NativeLibrary]::GetExport($driver, $symbol)
+        }
+        Write-Output 'Passed: packaged JTAG driver loads and exports the expected API'
     }
-    Write-Output 'Passed: packaged JTAG driver loads and exports the expected API'
+    finally {
+        [System.Runtime.InteropServices.NativeLibrary]::Free($driver)
+    }
 }
-finally {
-    [System.Runtime.InteropServices.NativeLibrary]::Free($driver)
+else {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class Gs32NativeLoader {
+    public const uint LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100;
+    public const uint LOAD_LIBRARY_SEARCH_SYSTEM32     = 0x00000800;
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr LoadLibraryExW(string lpLibFileName, IntPtr hFile, uint dwFlags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
+    public static extern IntPtr GetProcAddress(IntPtr hModule, string procName);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool FreeLibrary(IntPtr hModule);
+}
+'@
+    $flags = [Gs32NativeLoader]::LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR -bor [Gs32NativeLoader]::LOAD_LIBRARY_SEARCH_SYSTEM32
+    $driver = [Gs32NativeLoader]::LoadLibraryExW($driverPath, [IntPtr]::Zero, $flags)
+    if ($driver -eq [IntPtr]::Zero) {
+        $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        throw "Failed to load packaged JTAG driver: $driverPath (Win32 error $err)"
+    }
+    try {
+        foreach ($symbol in 'gs32_get_version', 'gs32_list_jtag_devices', 'gs32_open', 'gs32_read') {
+            if ([Gs32NativeLoader]::GetProcAddress($driver, $symbol) -eq [IntPtr]::Zero) {
+                throw "Missing export '$symbol' in packaged JTAG driver"
+            }
+        }
+        Write-Output 'Passed: packaged JTAG driver loads and exports the expected API'
+    }
+    finally {
+        [void][Gs32NativeLoader]::FreeLibrary($driver)
+    }
 }

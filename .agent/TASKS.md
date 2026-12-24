@@ -17,6 +17,7 @@
 - [x] **修复退出卡死与 FTDI/串口占用问题**：移除退出期 `FreeLibrary(ftd2xx.dll / gs32link_gslink.dll)` 死锁，补齐 `cancelIo()`、退出前强制 `stopAcqusition()`、先关 MCP 监听套接字与 `spdlog::shutdown()` 前对象析构，实板验证 JTAG / SERIAL 采样中关闭约 `0.17s` 正常退出并立即释放 FTDI/COM 口。
 - [x] **1000 Hz 多变量采样与多窗格停靠优化**：合并连续地址 SBA 突发读取、消除批内 `0x87` USB 分片、`ScrollingBuffer` 增量拷贝、`timeBeginPeriod(1)` + 高优先级采样线程与 `ImGuiCond_FirstUseEver` 布局持久化；实板 5 变量 1000 Hz 实测 `1000.34 Hz`、`dt` 中位数 `1.000 ms`、0 次 `>2 ms` 卡顿。
 - [x] **用户手册精简重写、高速采样章节与 29 张实板截图同步**：按清晰精简结构维护 `README.md` 与 `README.pdf`（新增 **高速采样** 驱动配置与检测采样章节，同步更新 **串口驱动** 为两文件并更新 **采集设置** 与 **常见问题**，保持零第三方品牌名、无标题括号注解与无 GitHub/Issue/Release 文案），基于实板重拍/新增配图至 29 张（`images/01`～`29`），根目录 `README.pdf` 已同步导出。
+- [x] **高速采样量程保持与本地一键打包脚本**：修复 `GuiPlots.cpp` 高速采样关闭 X/Y「自动适应」后重启仍强制重置 X 量程的问题并实测验证通过；新增 `.github/scripts/build.bat` 本地一键检查环境与编译打包 `GS32Scope V1.0.0` 至项目根目录，并使 `package-windows.ps1` 兼容 Windows PowerShell 5.1 与 PowerShell 7。
 - [x] **工作区 Agent 规范迁移**：新建 `.agent/`（`rules/gs32scope.md`、`HANDOFF.md`、`PROJECT_CONTEXT.md`、`MEMORY.md`、`TASKS.md`）并删除过时的 `begin.rule`。
 
 ## 2. 待验证 / 后续计划
